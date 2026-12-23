@@ -1,5 +1,7 @@
 //! Keeping the laptop from sleeping for a while. `keep-awake` holds it; systemd ends the hold.
 
+use std::path::PathBuf;
+
 use anyhow::{Context, Result};
 use chrono::{DateTime, Local, TimeDelta};
 
@@ -33,6 +35,32 @@ pub fn until(minutes: Option<u32>, now: DateTime<Local>) -> String {
             format!("until {}", end.format("%-I:%M %p"))
         },
         None => "until turned off".into(),
+    }
+}
+
+/// Holds it for as long as this process does something, the way `keep-awake` does. It ends with
+/// this, or with the process.
+pub struct Hold(PathBuf);
+
+impl Hold {
+    pub fn new(label: &str) -> Result<Self> {
+        let me = std::process::id();
+        let stat = std::fs::read_to_string(format!("/proc/{me}/stat"))?;
+        // The program's name before it can have spaces of its own.
+        let after = stat.rsplit(") ").next().unwrap_or_default();
+        let began = after.split(' ').nth(19).context("no start time")?;
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR").context("no runtime folder")?;
+        let folder = PathBuf::from(runtime).join("keep-awake");
+        std::fs::create_dir_all(&folder)?;
+        let path = folder.join(me.to_string());
+        std::fs::write(&path, format!("{began} {label}\n"))?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
     }
 }
 

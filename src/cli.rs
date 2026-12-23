@@ -6,6 +6,7 @@ use crate::audio::Kind;
 use crate::config::Config;
 use crate::level::Change;
 use crate::menu::{self, Menu};
+use crate::record::{self, Sound, What};
 use crate::{bar, brightness, dark, lock, lockscreen, popup, reminders};
 use chrono::Local;
 
@@ -52,6 +53,16 @@ pub enum Command {
     },
     /// Lock, and turn the screens off until a key or a touch
     Dark,
+    /// Record an area, the screen or only sound; without words, ends the recording
+    Record {
+        what: Option<What>,
+        /// What is heard: the one picked last, when left out
+        #[arg(long)]
+        sound: Option<Sound>,
+        /// Records this now, and stays: what the command above starts
+        #[arg(long, hide = true)]
+        hold: Option<String>,
+    },
     /// Show a notification for each window that wants attention, until stopped
     Watch,
     /// Remind me later: dm remind 25m check build. Without words, lists what is waiting
@@ -94,6 +105,19 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Lock { hold: true, .. } => lock::hold(),
         Command::Lock { screen: true, .. } => lockscreen::show(),
         Command::Lock { .. } => lock::lock(),
+        Command::Record { what: None, .. } => told("Recording", record::stop()),
+        Command::Record {
+            what: Some(what),
+            sound,
+            hold,
+        } => {
+            let sound = sound.unwrap_or_else(|| record::sounds(what, record::last())[0]);
+            let done = match hold {
+                Some(place) => record::hold(what, sound, &place, &config),
+                None => record::start(what, sound),
+            };
+            told("Recording", done)
+        },
         Command::Dark => dark::dark(),
         Command::Watch => attention::watch(),
         Command::Remind { due: true, words } => popup::message("Reminder", &words.join(" "), true),

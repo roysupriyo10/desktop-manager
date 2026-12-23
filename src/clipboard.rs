@@ -1,0 +1,52 @@
+//! Putting a file on the clipboard so that each program takes what it can: a chat or a file
+//! manager the file itself, a terminal its path.
+
+use std::fmt::Write;
+use std::path::Path;
+
+use anyhow::{Context, Result};
+use wl_clipboard_rs::copy::{MimeSource, MimeType, Options, Source};
+
+/// "file:///home/a%20b.mp4".
+pub fn address(path: &Path) -> String {
+    let mut address = String::from("file://");
+    for byte in path.to_string_lossy().bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte) {
+            address.push(byte.into());
+        } else {
+            // Writing to a string does not fail.
+            let _ = write!(address, "%{byte:02X}");
+        }
+    }
+    address
+}
+
+/// Each kind it can be taken as, and what is given then.
+pub fn kinds(path: &Path) -> [(&'static str, String); 3] {
+    let address = address(path);
+    [
+        ("text/uri-list", format!("{address}\r\n")),
+        ("x-special/gnome-copied-files", format!("copy\n{address}")),
+        ("text/plain;charset=utf-8", path.to_string_lossy().into()),
+    ]
+}
+
+/// Copies a file, and stays until something else is copied: Wayland asks whoever copied for it
+/// each time it is pasted.
+pub fn hold(path: &Path) -> Result<()> {
+    let mut sources: Vec<MimeSource> = kinds(path)
+        .into_iter()
+        .map(|(kind, text)| MimeSource {
+            source: Source::Bytes(text.into_bytes().into()),
+            mime_type: MimeType::Specific(kind.into()),
+        })
+        .collect();
+    // The other names that programs ask for text by.
+    sources.push(MimeSource {
+        source: Source::Bytes(path.to_string_lossy().into_owned().into_bytes().into()),
+        mime_type: MimeType::Text,
+    });
+    let mut options = Options::new();
+    options.foreground(true);
+    options.copy_multi(sources).context("copying the file")
+}

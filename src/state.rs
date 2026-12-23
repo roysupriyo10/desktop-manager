@@ -6,6 +6,7 @@ use std::thread;
 use std::time::Duration;
 
 use anyhow::Result;
+use chrono::{DateTime, Local};
 use serde::Deserialize;
 
 use crate::apps::{self, App};
@@ -15,6 +16,7 @@ use crate::awake;
 use crate::bus::{self, Objects};
 use crate::network::{self, Network};
 use crate::popup;
+use crate::record::{self, Sound};
 use crate::reminders::{self, Reminder};
 use crate::run::output;
 use crate::screen::Screen;
@@ -66,6 +68,10 @@ pub struct State {
     /// Every screen, the one in use first, and its level.
     pub screens: Vec<(Screen, Option<u8>)>,
     pub battery: Option<Battery>,
+    /// Since when something is being recorded.
+    pub recording: Option<DateTime<Local>>,
+    /// What was last picked to be heard in one.
+    pub heard: Option<Sound>,
     /// The apps in the tray.
     pub tray: Vec<tray::App>,
     /// Commands run in the shell, the latest first.
@@ -164,6 +170,8 @@ impl State {
             State {
                 screens: crate::brightness::all().unwrap_or_default(),
                 battery: battery(),
+                recording: record::since(),
+                heard: record::last(),
                 apps: apps.join().unwrap_or_default(),
                 history: history.join().unwrap_or_default(),
                 speakers: speakers.join().unwrap_or_default(),

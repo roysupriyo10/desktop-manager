@@ -15,6 +15,7 @@ use crate::config::Config;
 use crate::level::Change;
 use crate::network::{self, Lock, Network, Vpn, Wifi};
 use crate::paint::Fonts;
+use crate::record::{self, Sound, What};
 use crate::run::{detached, output, words, Turn};
 use crate::screen::{self, Screen};
 use crate::state::{Notice, State};
@@ -38,6 +39,9 @@ pub enum Menu {
     Capture,
     System,
     Shell,
+    /// What is heard in a recording.
+    #[value(skip)]
+    Record(What),
     /// The password of a network, by its place among those in reach.
     #[value(skip)]
     Password(usize),
@@ -143,6 +147,8 @@ pub enum Action {
     Remind(String),
     Cancel(String),
     Capture(&'static str),
+    Record(What, Sound),
+    EndRecording,
     Power(Power),
     /// A command, and whether it gets a terminal.
     Shell(String, bool),
@@ -226,6 +232,9 @@ impl Menu {
             Menu::Dns => "~/network/dns",
             Menu::Ip => "~/network/ip",
             Menu::Capture => "~/capture",
+            Menu::Record(What::Area) => "~/capture/record an area",
+            Menu::Record(What::Screen) => "~/capture/record the screen",
+            Menu::Record(What::Sound) => "~/capture/record sound",
             Menu::System => "~/system",
             Menu::Shell => "~",
             Menu::Confirm(Power::LogOut) => "~/system/log out?",
@@ -258,7 +267,7 @@ impl Menu {
 
     pub fn rows(self, state: &State, now: DateTime<Local>) -> Vec<Row> {
         match self {
-            Menu::Main => main_rows(state),
+            Menu::Main => main_rows(state, now),
             Menu::Apps => state.apps.iter().map(|app| app_row(app, "")).collect(),
             Menu::Sound => {
                 let list = |kind, what: &'static str, devices: &[audio::Device]| {
@@ -312,9 +321,23 @@ impl Menu {
             Menu::Password(_) | Menu::Of(..) => vec![],
             Menu::Ip => state.network.addresses.iter().map(address_row).collect(),
             Menu::Dns => dns_rows(&state.network),
-            Menu::Capture => CAPTURES
-                .iter()
-                .map(|(label, mode)| row(label, "", Action::Capture(mode)).tags(SHOT))
+            Menu::Capture => {
+                let shots = CAPTURES.iter();
+                let shots = shots.map(|(label, mode)| {
+                    let action = Action::Capture(mode);
+                    row(label, "", action).tags(SHOT)
+                });
+                let record = record_rows(state, now).into_iter();
+                // Only what ends a recording comes before the pictures.
+                if state.recording.is_some() {
+                    record.chain(shots).collect()
+                } else {
+                    shots.chain(record).collect()
+                }
+            },
+            Menu::Record(what) => record::sounds(what, state.heard)
+                .into_iter()
+                .map(|sound| row(sound.label(), "", Action::Record(what, sound)))
                 .collect(),
             Menu::System => Power::ALL.iter().map(|one| power(*one, "")).collect(),
             Menu::Shell => state
@@ -386,7 +409,7 @@ fn app_row(app: &App, hint: &str) -> Row {
     row(&app.name, hint, Action::App(app.clone())).tags(&app.tags)
 }
 
-fn main_rows(state: &State) -> Vec<Row> {
+fn main_rows(state: &State, now: DateTime<Local>) -> Vec<Row> {
     let speaker = state
         .speakers
         .iter()
@@ -428,7 +451,8 @@ fn main_rows(state: &State) -> Vec<Row> {
             .tags("devices pair headset mouse keyboard bt"),
         row("Display", on, Action::Start(words(&["wdisplays"])))
             .tags("monitor screen arrange resolution scale layout displays"),
-        open("Capture", "", Menu::Capture).tags("screenshot screen picture grab"),
+        open("Capture", "", Menu::Capture)
+            .tags("screenshot screen picture grab record video sound"),
         power(Power::Lock, ""),
         open("System", &battery.unwrap_or_default(), Menu::System).tags("power session battery"),
     ];
@@ -468,6 +492,13 @@ fn main_rows(state: &State) -> Vec<Row> {
             .iter()
             .map(|(label, mode)| deep(row(label, "Capture", Action::Capture(mode)).tags(SHOT))),
     );
+    // What ends a recording is at the top; what starts one is found by typing.
+    let record = record_rows(state, now);
+    if state.recording.is_some() {
+        rows.splice(0..0, record);
+    } else {
+        rows.extend(record.into_iter().map(deep));
+    }
     let light =
         |(screen, _): &(Screen, Option<u8>)| LEVELS.map(|level| deep(light_row(screen, level)));
     rows.extend(state.screens.iter().flat_map(light));
@@ -621,6 +652,17 @@ fn network_deep(network: &Network) -> Vec<Row> {
     rows.into_iter().map(deep).collect()
 }
 
+/// What can be recorded, or while that goes on, what ends it.
+fn record_rows(state: &State, now: DateTime<Local>) -> Vec<Row> {
+    const TAGS: &str = "recorder video capture audio screencast";
+    if let Some(since) = state.recording {
+        let hint = record::length(since, now);
+        return vec![row("Stop recording", hint, Action::EndRecording).tags(TAGS)];
+    }
+    let one = |what: What| row(what.label(), "", Action::Open(Menu::Record(what))).tags(TAGS);
+    What::ALL.map(one).into()
+}
+
 const SHOT: &str = "screenshot picture grab";
 const LEVELS: [u8; 6] = [100, 80, 60, 40, 20, 5];
 
@@ -762,6 +804,12 @@ fn act(action: Action, config: &Config) -> Result<()> {
             let script = home.join(".config/sway/scripts/screenshot.sh");
             detached(&[script.to_string_lossy().into_owned(), mode.into()], None)?;
         },
+        Action::Record(what, sound) => {
+            // As above.
+            sleep(Duration::from_millis(60));
+            record::start(what, sound)?;
+        },
+        Action::EndRecording => record::stop()?,
         Action::Shell(command, window) => shell::run(&command, window, config)?,
         Action::Power(power) => detached(&words(power.command()), None)?,
     }

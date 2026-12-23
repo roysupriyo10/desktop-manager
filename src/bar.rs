@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::audio::{self, Kind};
 use crate::menu::network_words;
+use crate::record;
 use crate::reminders;
 use crate::run::{output, start, words};
 use crate::state::{self, State};
@@ -79,14 +80,16 @@ fn left(due: DateTime<Local>, now: DateTime<Local>) -> String {
     }
 }
 
-/// The line, from left to right. The tray, reminders, what keeps it awake and new notifications
+/// The line, from left to right. A recording, the tray, reminders, what keeps it awake and new notifications
 /// are there only when there are any.
 pub fn parts(state: &State, extra: &Extra, now: DateTime<Local>) -> Vec<Part> {
-    let mut line: Vec<Part> = state
-        .tray
-        .iter()
-        .map(|app| part("app", &app.address(), &short(&app.name)))
-        .collect();
+    let recording = state.recording.map(|since| {
+        let length = record::length(since, now);
+        part("recording", "", &format!("Recording: {length}"))
+    });
+    let mut line: Vec<Part> = recording.into_iter().collect();
+    let app = |app: &tray::App| part("app", &app.address(), &short(&app.name));
+    line.extend(state.tray.iter().map(app));
     let mut add = |name, text: String| line.push(part(name, "", &text));
     if let Some(next) = state.reminders.iter().map(|reminder| reminder.due).min() {
         add("remind", format!("Reminder: {}", left(next, now)));
@@ -141,7 +144,9 @@ fn awake() -> Result<String> {
     let home = dirs::home_dir().context("no home folder")?;
     let script = home.join(".config/sway/scripts/idle-inhibit.sh");
     let held = output(&script.to_string_lossy(), &["status"])?;
-    Ok(held.trim().replace(',', ", "))
+    // A recording has its own place in the line.
+    let held = held.trim().split(',').filter(|one| *one != "recording");
+    Ok(held.collect::<Vec<_>>().join(", "))
 }
 
 fn read() -> (State, Extra) {
@@ -161,6 +166,7 @@ fn read() -> (State, Extra) {
         let state = State {
             screens: brightness::all().unwrap_or_default(),
             battery: state::battery(),
+            recording: record::since(),
             speakers: speakers.join().unwrap_or_default(),
             mics: mics.join().unwrap_or_default(),
             reminders: reminders.join().unwrap_or_default(),
@@ -193,6 +199,7 @@ impl Click {
             (_, "") => None,
             (LEFT, "app") => Some(vec!["click", &self.instance]),
             (RIGHT, "app") => Some(vec!["menu", "tray", "--app", &self.instance]),
+            (LEFT, "recording") => Some(vec!["record"]),
             (LEFT, place) => Some(vec!["menu", place]),
             _ => None,
         }
