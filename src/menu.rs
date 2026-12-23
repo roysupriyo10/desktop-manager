@@ -295,7 +295,19 @@ fn main_rows(state: &State) -> Vec<Row> {
         row("Capture", "", Action::Open(Menu::Capture)),
         row("System", &state.battery, Action::Open(Menu::System)),
     ];
-    rows.extend(state.apps.iter().map(|app| deep(app_row(app, "app"))));
+    // "Display" opens wdisplays already, so its own entry would only be the same thing twice.
+    let own = |app: &&App| {
+        app.command
+            .first()
+            .is_some_and(|program| program.ends_with("wdisplays"))
+    };
+    rows.extend(
+        state
+            .apps
+            .iter()
+            .filter(|app| !own(app))
+            .map(|app| deep(app_row(app, "app"))),
+    );
     rows.extend(Power::ALL.iter().map(|one| deep(power(*one, "System"))));
     rows.extend(
         CAPTURES

@@ -135,3 +135,19 @@ fn notifications_show_their_app_and_words() {
         ("Slack", "New message")
     );
 }
+
+#[test]
+fn what_a_section_opens_is_not_listed_twice() {
+    let mut state = state();
+    state.apps.push(App {
+        name: "Displays".into(),
+        command: vec!["wdisplays".into()],
+        ..state.apps[0].clone()
+    });
+    let rows = Menu::Main.rows(&state, Local::now());
+    assert!(!rows.iter().any(|row| row.label == "Displays"));
+    assert_eq!(
+        find(&rows, "Display").action,
+        Action::Start(vec!["wdisplays".into()])
+    );
+}
