@@ -73,10 +73,6 @@ pub fn keep() -> Result<()> {
     Ok(fs::rename(new, place)?)
 }
 
-pub fn forget() -> Result<()> {
-    fs::remove_file(place()?).context("forgetting what was copied")
-}
-
 /// Has each kept as it is copied, for as long as there is a screen.
 pub fn watch() -> Result<()> {
     let own = std::env::current_exe()?;

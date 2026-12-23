@@ -73,7 +73,7 @@ fn each_is_a_line_that_copies_the_whole_of_it() {
     assert!(rows[0].label.len() < 500);
     assert_eq!(rows[0].action, Action::Copy(long));
     assert_eq!(rows[1].label, "plain");
-    assert_eq!(rows[2].action, Action::Forget);
+    assert_eq!(rows.len(), 2, "nothing but what was copied");
     let none = Menu::Clipboard.rows(&State::default(), Local::now());
     assert_eq!(none[0].action, Action::Nothing);
     let main = Menu::Main.rows(&state, Local::now());

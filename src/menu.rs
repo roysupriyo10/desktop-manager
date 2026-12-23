@@ -20,7 +20,7 @@ use crate::run::{detached, output, words, Turn};
 use crate::screen::{self, Screen};
 use crate::state::{Notice, State};
 use crate::tray::{self, Item};
-use crate::{awake, brightness, clipboard, copies, popup, reminders, shell, window};
+use crate::{awake, brightness, clipboard, popup, reminders, shell, window};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Menu {
@@ -136,8 +136,6 @@ pub enum Action {
     /// An item of an app's own menu, by its number and its label.
     Choose(tray::App, i32, String),
     Copy(String),
-    /// All that was copied.
-    Forget,
     /// A Wi-Fi network, and its password when it is new and wants one.
     Join(Vec<u8>, Option<String>),
     /// Whether Wi-Fi is switched on.
@@ -618,9 +616,7 @@ fn copy_rows(copies: &[String]) -> Vec<Row> {
     if copies.is_empty() {
         return vec![row("Nothing copied yet", "", Action::Nothing)];
     }
-    let mut rows: Vec<Row> = copies.iter().map(copy_row).collect();
-    rows.push(row("Forget all of these", "", Action::Forget).tags("clear delete"));
-    rows
+    copies.iter().map(copy_row).collect()
 }
 
 /// Enter copies it.
@@ -805,10 +801,6 @@ fn act(action: Action, config: &Config) -> Result<()> {
             clipboard::copy(&text)?;
             let start: String = copy_row(&text).label.chars().take(80).collect();
             popup::message("Copied", &start, false)?;
-        },
-        Action::Forget => {
-            copies::forget()?;
-            popup::message("Clipboard", "all forgotten", false)?;
         },
         Action::Join(ssid, password) => {
             let name = String::from_utf8_lossy(&ssid);
