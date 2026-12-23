@@ -161,26 +161,38 @@ pub fn choose(kind: Kind, name: &str) -> Result<()> {
     pactl(&[&format!("set-default-{}", kind.noun()), name]).map(drop)
 }
 
+impl Device {
+    /// How a change leaves it. A new volume is one to be heard, so it ends the silence. A mic
+    /// stays muted until it is unmuted: nobody should be heard by accident.
+    pub fn after(&self, kind: Kind, change: Change, step: u8) -> Self {
+        let muted = match (change, kind) {
+            (Change::Mute, _) => !self.muted,
+            (_, Kind::Speaker) => false,
+            (_, Kind::Mic) => self.muted,
+        };
+        Self {
+            level: change.apply(self.level, step),
+            muted,
+            ..self.clone()
+        }
+    }
+}
+
 /// Changes the device in use, and returns it as it is afterwards.
 pub fn change(kind: Kind, change: Change, config: &Config) -> Result<Device> {
-    let mut device = list(kind)?
+    let before = list(kind)?
         .into_iter()
         .find(|device| device.current)
         .with_context(|| format!("no {} is in use", kind.noun()))?;
-    if change == Change::Mute {
-        device.muted = !device.muted;
-        let muted = if device.muted { "1" } else { "0" };
-        pactl(&[&format!("set-{}-mute", kind.noun()), &device.name, muted])?;
-        return Ok(device);
+    let after = before.after(kind, change, config.volume_step);
+    // The level first, so that nothing is heard at the old one.
+    if after.level != before.level {
+        let level = format!("{}%", after.level);
+        pactl(&[&format!("set-{}-volume", kind.noun()), &after.name, &level])?;
     }
-    let level = change.apply(device.level, config.volume_step);
-    if level != device.level {
-        pactl(&[
-            &format!("set-{}-volume", kind.noun()),
-            &device.name,
-            &format!("{level}%"),
-        ])?;
-        device.level = level;
+    if after.muted != before.muted {
+        let muted = if after.muted { "1" } else { "0" };
+        pactl(&[&format!("set-{}-mute", kind.noun()), &after.name, muted])?;
     }
-    Ok(device)
+    Ok(after)
 }

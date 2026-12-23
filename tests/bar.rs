@@ -47,8 +47,8 @@ fn text(state: &State, extra: &Extra) -> String {
 fn the_line_has_only_what_there_is_to_say() {
     assert_eq!(
         text(&state(), &Extra::default()),
-        " Network: Figr | Mic: Digital Microphone | Vol: Headphones 40% | Light: 70% \
-         | BAT: 83%+ | Wed 23 Dec 02:24 PM "
+        " Network: Figr | Mic: Digital Microphone 40% | Vol: Headphones 40% \
+         | Light: 70% | BAT: 83%+ | Wed 23 Dec 02:24 PM "
     );
 }
 
@@ -73,13 +73,14 @@ fn what_is_active_comes_first() {
     state.network.vpn = Some(Vpn::On);
     let extra = Extra {
         awake: "claude".into(),
+        person: "rs10figr".into(),
         new: 3,
     };
     assert_eq!(
         text(&state, &extra),
         " Slack | Reminder: 1h 12m | Awake: claude | Notifications: 3 | Network: Figr, VPN on \
          | Mic: A microphone with a ver… (Muted) | Vol: LG (Muted) | Light: 70% | BAT: 83%+ \
-         | Wed 23 Dec 02:24 PM "
+         | rs10figr | Wed 23 Dec 02:24 PM "
     );
 }
 

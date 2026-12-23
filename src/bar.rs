@@ -13,12 +13,12 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 
-use crate::audio::{self, Device, Kind};
+use crate::audio::{self, Kind};
 use crate::menu::network_words;
 use crate::reminders;
 use crate::run::{output, start, words};
 use crate::state::{self, State};
-use crate::{brightness, network, tray};
+use crate::{brightness, network, pam, tray};
 
 /// How often it looks while it is shown.
 const EACH: Duration = Duration::from_secs(1);
@@ -55,6 +55,8 @@ fn part(name: &'static str, instance: &str, text: &str) -> Part {
 pub struct Extra {
     /// Everything that keeps the laptop awake.
     pub awake: String,
+    /// Who is logged in: each profile is a user of its own.
+    pub person: String,
     /// How many notifications came since their list was last opened.
     pub new: usize,
 }
@@ -99,18 +101,16 @@ pub fn parts(state: &State, extra: &Extra, now: DateTime<Local>) -> Vec<Part> {
     if !network.is_empty() {
         add("network", format!("Network: {network}"));
     }
-    let current = |devices: &[Device]| devices.iter().find(|device| device.current).cloned();
-    if let Some(mic) = current(&state.mics) {
-        let muted = if mic.muted { " (Muted)" } else { "" };
-        add("sound", format!("Mic: {}{muted}", short(&mic.label)));
-    }
-    if let Some(speaker) = current(&state.speakers) {
-        let level = if speaker.muted {
-            "(Muted)".into()
-        } else {
-            format!("{}%", speaker.level)
-        };
-        add("sound", format!("Vol: {} {level}", short(&speaker.label)));
+    for (kind, devices) in [(Kind::Mic, &state.mics), (Kind::Speaker, &state.speakers)] {
+        if let Some(device) = devices.iter().find(|device| device.current) {
+            let level = if device.muted {
+                "(Muted)".into()
+            } else {
+                format!("{}%", device.level)
+            };
+            let name = short(&device.label);
+            add("sound", format!("{}: {name} {level}", kind.word()));
+        }
     }
     if let Some((_, Some(level))) = state.screens.first() {
         add("light", format!("Light: {level}%"));
@@ -118,6 +118,9 @@ pub fn parts(state: &State, extra: &Extra, now: DateTime<Local>) -> Vec<Part> {
     if let Some(battery) = state.battery {
         let charging = if battery.charging { "+" } else { "" };
         add("system", format!("BAT: {}%{charging}", battery.level));
+    }
+    if !extra.person.is_empty() {
+        add("system", extra.person.clone());
     }
     add("remind", now.format("%a %-d %b %I:%M %p").to_string());
 
@@ -153,6 +156,7 @@ fn read() -> (State, Extra) {
         let extra = Extra {
             new: state::new_notices(&notices.join().unwrap_or_default()),
             awake: awake.join().unwrap_or_default(),
+            person: pam::person().unwrap_or_default(),
         };
         let state = State {
             screens: brightness::all().unwrap_or_default(),

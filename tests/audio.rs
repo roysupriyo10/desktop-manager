@@ -1,4 +1,5 @@
-use desktop_manager::audio::{devices, Device};
+use desktop_manager::audio::{devices, Device, Kind};
+use desktop_manager::level::Change;
 
 const SINKS: &str = include_str!("fixtures/sinks.json");
 const SOURCES: &str = include_str!("fixtures/sources.json");
@@ -36,4 +37,27 @@ fn the_device_in_use_is_listed_even_when_unplugged() {
     assert!(speakers
         .iter()
         .any(|device| device.current && device.label == "HDMI 3"));
+}
+
+#[test]
+fn a_new_volume_ends_the_silence_and_a_mic_stays_muted() {
+    let device = |level, muted| Device {
+        name: "one".into(),
+        label: "One".into(),
+        level,
+        muted,
+        current: true,
+    };
+    let after = |kind, change| {
+        let after = device(100, true).after(kind, change, 5);
+        (after.level, after.muted)
+    };
+    assert_eq!(after(Kind::Speaker, Change::Up(None)), (100, false));
+    assert_eq!(after(Kind::Speaker, Change::Down(None)), (95, false));
+    assert_eq!(after(Kind::Speaker, Change::To(40)), (40, false));
+    assert_eq!(after(Kind::Speaker, Change::Mute), (100, false));
+    assert_eq!(after(Kind::Mic, Change::Up(None)), (100, true));
+    assert_eq!(after(Kind::Mic, Change::Mute), (100, false));
+    let loud = device(40, false).after(Kind::Speaker, Change::Mute, 5);
+    assert_eq!((loud.level, loud.muted), (40, true));
 }
