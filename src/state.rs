@@ -14,6 +14,7 @@ use crate::attention::WANTS;
 use crate::audio::{self, Device, Kind};
 use crate::awake;
 use crate::bus::{self, Objects};
+use crate::copies;
 use crate::network::{self, Network};
 use crate::popup;
 use crate::record::{self, Sound};
@@ -76,6 +77,8 @@ pub struct State {
     pub tray: Vec<tray::App>,
     /// Commands run in the shell, the latest first.
     pub history: Vec<String>,
+    /// Text that was copied, the latest first.
+    pub copies: Vec<String>,
 }
 
 fn bluetooth() -> Result<String> {
@@ -165,6 +168,7 @@ impl State {
             let notices = scope.spawn(|| notices().unwrap_or_default());
             let network = scope.spawn(network::now);
             let history = scope.spawn(crate::shell::history);
+            let copies = scope.spawn(copies::list);
             let tray = scope.spawn(|| tray::list().unwrap_or_default());
             let bluetooth = scope.spawn(|| bluetooth().unwrap_or_default());
             State {
@@ -174,6 +178,7 @@ impl State {
                 heard: record::last(),
                 apps: apps.join().unwrap_or_default(),
                 history: history.join().unwrap_or_default(),
+                copies: copies.join().unwrap_or_default(),
                 speakers: speakers.join().unwrap_or_default(),
                 mics: mics.join().unwrap_or_default(),
                 awake: awake.join().unwrap_or_default(),

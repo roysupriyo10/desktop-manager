@@ -20,7 +20,7 @@ use crate::run::{detached, output, words, Turn};
 use crate::screen::{self, Screen};
 use crate::state::{Notice, State};
 use crate::tray::{self, Item};
-use crate::{awake, brightness, popup, reminders, shell, window};
+use crate::{awake, brightness, clipboard, copies, popup, reminders, shell, window};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Menu {
@@ -31,6 +31,7 @@ pub enum Menu {
     Awake,
     Remind,
     Notifications,
+    Clipboard,
     Tray,
     Network,
     Wifi,
@@ -134,7 +135,9 @@ pub enum Action {
     Click(tray::App),
     /// An item of an app's own menu, by its number and its label.
     Choose(tray::App, i32, String),
-    Copy(IpAddr),
+    Copy(String),
+    /// All that was copied.
+    Forget,
     /// A Wi-Fi network, and its password when it is new and wants one.
     Join(Vec<u8>, Option<String>),
     /// Whether Wi-Fi is switched on.
@@ -227,6 +230,7 @@ impl Menu {
             Menu::Awake => "~/stay awake",
             Menu::Remind => "~/remind me",
             Menu::Notifications => "~/notifications",
+            Menu::Clipboard => "~/clipboard",
             Menu::Tray | Menu::Of(..) => "~/tray",
             Menu::Network => "~/network",
             Menu::Wifi | Menu::Password(_) => "~/network/wifi",
@@ -259,7 +263,7 @@ impl Menu {
             Menu::Sound => "type to search, or a percentage such as 40",
             Menu::Password(_) => "its password, Tab shows it",
             Menu::Dns => "type to search, or an address such as 9.9.9.9",
-            Menu::Ip => "type to search, Enter copies",
+            Menu::Ip | Menu::Clipboard => "type to search, Enter copies",
             Menu::Shell => "a command, or part of one you ran before",
             Menu::Main => "type to search, volume 40, ! to run a command",
             _ => "type to search",
@@ -347,6 +351,7 @@ impl Menu {
                 sounds.into_iter().map(line).collect()
             },
             Menu::System => Power::ALL.iter().map(|one| power(*one, "")).collect(),
+            Menu::Clipboard => copy_rows(&state.copies),
             Menu::Shell => state
                 .history
                 .iter()
@@ -453,6 +458,7 @@ fn main_rows(state: &State, now: DateTime<Local>) -> Vec<Row> {
         open("Stay awake", awake, Menu::Awake).tags("caffeine caffeinate sleep idle inhibit"),
         open("Remind me", &waiting, Menu::Remind).tags("reminder timer alarm notify later"),
         open("Notifications", &notices, Menu::Notifications).tags("pings messages history missed"),
+        open("Clipboard", "", Menu::Clipboard).tags("copied copies paste history"),
         open("Network", &network_words(&state.network), Menu::Network)
             .tags("internet ethernet connection"),
         row("Bluetooth", &state.bluetooth, Action::Terminal("bluetui"))
@@ -601,9 +607,25 @@ fn radio_row(network: &Network) -> Option<Row> {
     Some(row(label, "", Action::Radio(!on)).tags("wifi wireless flight airplane"))
 }
 
+/// One line of it. Enter copies it again, whole.
+fn copy_row(text: &String) -> Row {
+    let start: String = text.trim_start().chars().take(400).collect();
+    let label = start.trim_end().replace('\n', " ↳ ").replace('\t', " ");
+    row(&label, "", Action::Copy(text.clone()))
+}
+
+fn copy_rows(copies: &[String]) -> Vec<Row> {
+    if copies.is_empty() {
+        return vec![row("Nothing copied yet", "", Action::Nothing)];
+    }
+    let mut rows: Vec<Row> = copies.iter().map(copy_row).collect();
+    rows.push(row("Forget all of these", "", Action::Forget).tags("clear delete"));
+    rows
+}
+
 /// Enter copies it.
 fn address_row(address: &Address) -> Row {
-    let copy = Action::Copy(address.ip);
+    let copy = Action::Copy(address.ip.to_string());
     row(&address.interface, address.ip.to_string(), copy).tags("ip address copy")
 }
 
@@ -779,9 +801,14 @@ fn act(action: Action, config: &Config) -> Result<()> {
             app.click()?;
         },
         Action::Choose(app, id, label) => app.choose(id, &label)?,
-        Action::Copy(ip) => {
-            detached(&words(&["wl-copy", "--", &ip.to_string()]), None)?;
-            popup::message("Copied", &ip.to_string(), false)?;
+        Action::Copy(text) => {
+            clipboard::copy(&text)?;
+            let start: String = copy_row(&text).label.chars().take(80).collect();
+            popup::message("Copied", &start, false)?;
+        },
+        Action::Forget => {
+            copies::forget()?;
+            popup::message("Clipboard", "all forgotten", false)?;
         },
         Action::Join(ssid, password) => {
             let name = String::from_utf8_lossy(&ssid);

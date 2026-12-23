@@ -9,7 +9,7 @@ use crate::config::Config;
 use crate::level::Change;
 use crate::menu::{self, Menu};
 use crate::record::{self, Sound, What};
-use crate::{bar, brightness, dark, lock, lockscreen, popup, preview, reminders};
+use crate::{bar, brightness, copies, dark, lock, lockscreen, popup, preview, reminders};
 use chrono::Local;
 
 /// Volume, brightness and the rest of the desktop, from one command.
@@ -70,8 +70,12 @@ pub enum Command {
     },
     /// Show a file that was just saved in the corner, to drag or to open
     Preview { file: PathBuf },
-    /// Show a notification for each window that wants attention, until stopped
+    /// Show a notification for each window that wants attention, and keep what is copied, until
+    /// stopped
     Watch,
+    /// Keeps the text that was just copied: what the watch starts
+    #[command(hide = true)]
+    Copied,
     /// Remind me later: dm remind 25m check build. Without words, lists what is waiting
     Remind {
         /// Shows it now: what the timer runs
@@ -129,6 +133,7 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Preview { file } => preview::show(&file),
         Command::Dark => dark::dark(),
         Command::Watch => attention::watch(),
+        Command::Copied => copies::keep(),
         Command::Remind { due: true, words } => popup::message("Reminder", &words.join(" "), true),
         Command::Remind { words, .. } if words.is_empty() => {
             for reminder in reminders::list()? {

@@ -14,7 +14,7 @@ use swayipc::{Connection, Event, EventType, Node, WindowChange, WindowEvent};
 use zbus::blocking::{Connection as Bus, Proxy};
 use zbus::zvariant::Value;
 
-use crate::{tray, watcher};
+use crate::{copies, tray, watcher};
 
 const APP: &str = "dm-attention";
 /// What follows the app's name in the notification's title.
@@ -146,6 +146,10 @@ pub fn watch() -> Result<()> {
             // systemd starts the watch again.
             std::process::exit(1);
         }
+    });
+    thread::spawn(|| match copies::watch() {
+        Ok(()) => std::process::exit(1),
+        Err(error) => eprintln!("keeping what is copied: {error:#}"),
     });
     watcher::watch()?;
     // Those that asked before the watch began.

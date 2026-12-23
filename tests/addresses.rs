@@ -61,14 +61,14 @@ fn enter_copies_the_address_that_is_chosen_also_after_a_change() {
     };
     let mut menu = Browser::new(Menu::Main, state, Local::now(), HashMap::new());
     menu.type_text("ip tail");
-    let first = Action::Copy("100.73.118.115".parse().expect("an address"));
+    let first = Action::Copy("100.73.118.115".into());
     assert_eq!(menu.enter(), Step::Run(first), "from the first page");
     menu.clear();
     menu.type_text("ip addr");
     menu.enter();
     assert_eq!(menu.path(), "~/network/ip");
     menu.step(2);
-    let six = Action::Copy("fd7a::1".parse().expect("an address"));
+    let six = Action::Copy("fd7a::1".into());
     assert_eq!(menu.enter(), Step::Run(six.clone()));
     let mut fewer = found();
     fewer.retain(|(name, _)| name != "docker0");

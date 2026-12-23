@@ -12,6 +12,7 @@ pub mod bus;
 pub mod cli;
 pub mod clipboard;
 pub mod config;
+pub mod copies;
 pub mod dark;
 pub mod ddc;
 pub mod finger;

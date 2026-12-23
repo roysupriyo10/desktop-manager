@@ -4,8 +4,9 @@
 use std::fmt::Write;
 use std::io::Read;
 use std::path::Path;
+use std::process::{Command, Stdio};
 
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use wl_clipboard_rs::copy::{MimeSource, MimeType, Options, Source};
 use wl_clipboard_rs::paste::{self, ClipboardType, Seat};
 
@@ -54,6 +55,25 @@ pub fn hold(path: &Path) -> Result<()> {
     let mut options = Options::new();
     options.foreground(true);
     options.copy_multi(sources).context("copying the file")
+}
+
+/// Copies text. It goes in where others can't see it: anyone can read the words a program was
+/// started with, and wl-copy stays until something else is copied.
+pub fn copy(text: &str) -> Result<()> {
+    let mut holder = Command::new("wl-copy")
+        .args(["--type", "text/plain"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("running wl-copy")?;
+    let input = holder.stdin.take();
+    std::io::Write::write_all(
+        &mut input.context("wl-copy takes nothing")?,
+        text.as_bytes(),
+    )?;
+    ensure!(holder.wait()?.success(), "wl-copy failed");
+    Ok(())
 }
 
 /// The text that was copied. It comes from the program that has it, which can take its time.
