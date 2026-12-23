@@ -1,5 +1,6 @@
-//! The lock screen. Sway shows nothing else until this says that the password was right: should
-//! it end in any other way, the screens stay covered, and `dm lock` starts swaylock in its place.
+//! The lock screen. Sway shows nothing else until this says that the password or the finger was
+//! right: should it end in any other way, the screens stay covered, and `dm lock` starts swaylock
+//! in its place.
 
 use std::collections::HashSet;
 use std::io::Write;
@@ -54,6 +55,7 @@ use wayland_protocols::wp::{
 use zbus::blocking::Proxy;
 
 use crate::backdrop::Backdrop;
+use crate::finger::{self, Finger};
 use crate::paint::{self, Fonts, Sheet};
 use crate::pam::{self, Password};
 use crate::run::Turn;
@@ -69,6 +71,7 @@ enum News {
     Awake,
     /// Whether the password was right.
     Checked(bool),
+    Finger(Finger),
 }
 
 struct Screen {
@@ -108,6 +111,7 @@ struct Lock {
     /// Another was entered while the last is checked.
     again: bool,
     wrong: bool,
+    finger: Finger,
     /// The notifications that were there before, and those that came since.
     known: Option<HashSet<u32>>,
     notices: Vec<(String, String)>,
@@ -163,7 +167,7 @@ impl Wake {
 }
 
 /// Covers every screen, writes a byte to the output once they are, and returns when the right
-/// password has been entered.
+/// password has been entered or the right finger has touched the reader.
 pub fn show() -> Result<()> {
     let connection = Connection::connect_to_env().context("connecting to the screen")?;
     let (globals, queue) = registry_queue_init::<Lock>(&connection)?;
@@ -218,6 +222,7 @@ pub fn show() -> Result<()> {
         checking: false,
         again: false,
         wrong: false,
+        finger: Finger::Off,
         known: None,
         notices: vec![],
         wake: Wake::new(),
@@ -269,6 +274,10 @@ fn beside(news: &Sender<News>) {
             news.send(News::Notices(state::notices()?))?;
         }
         Ok(())
+    });
+    start(|news| {
+        let bus = bus::system(Duration::from_secs(10))?;
+        finger::watch(&bus, |finger| Ok(news.send(News::Finger(finger))?))
     });
     start(|news| {
         let bus = bus::system(Duration::from_secs(5))?;
@@ -324,7 +333,7 @@ impl Lock {
             },
             News::Notices(notices) => self.sort(&notices),
             News::Awake => self.wake.awake(),
-            News::Checked(true) => {
+            News::Checked(true) | News::Finger(Finger::Right) => {
                 self.end = Some(Ok(()));
                 return;
             },
@@ -333,6 +342,11 @@ impl Lock {
                 if std::mem::take(&mut self.again) {
                     self.check();
                 }
+            },
+            News::Finger(finger) => {
+                self.finger = finger;
+                // The note is about the last attempt.
+                self.wrong &= finger != Finger::Wrong;
             },
         }
         self.draw();
@@ -373,6 +387,9 @@ impl Lock {
             return;
         }
         (self.checking, self.wrong) = (true, false);
+        if self.finger == Finger::Wrong {
+            self.finger = Finger::Awaited;
+        }
         let password = std::mem::take(&mut self.password);
         let news = self.news.clone();
         thread::spawn(move || news.send(News::Checked(pam::opens(password))));
@@ -383,6 +400,8 @@ impl Lock {
             (_, true) => "Caps Lock is on",
             (0, _) if self.checking => "checking",
             (0, _) if self.wrong => "wrong password",
+            (0, _) if self.finger == Finger::Wrong => "unknown finger",
+            (0, _) if self.finger == Finger::Awaited => "password or finger",
             (0, _) => "password",
             _ => "",
         }
@@ -445,7 +464,7 @@ impl Lock {
             person: &self.person,
             letters: self.password.letters(),
             note,
-            wrong: self.wrong || self.modifiers.caps_lock,
+            wrong: self.wrong || self.finger == Finger::Wrong || self.modifiers.caps_lock,
             notices: &self.notices[..room],
         };
         sheet.draw_lock(&lock, fonts);

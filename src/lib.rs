@@ -14,6 +14,7 @@ pub mod clipboard;
 pub mod config;
 pub mod dark;
 pub mod ddc;
+pub mod finger;
 pub mod level;
 pub mod lock;
 pub mod lockscreen;
