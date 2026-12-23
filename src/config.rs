@@ -19,13 +19,20 @@ pub struct Config {
     pub tags: HashMap<String, String>,
 }
 
+/// The one of the shortcut, with the letters sized for the screen in use.
+fn terminal() -> Vec<String> {
+    let settings = dirs::config_dir().unwrap_or_default();
+    let launch = settings.join("sway/scripts/ghostty-launch.sh");
+    vec![launch.to_string_lossy().into_owned(), "-e".into()]
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
             volume_step: 5,
             light_step: 5,
             popup_columns: 38,
-            terminal: vec!["foot".into()],
+            terminal: terminal(),
             tags: HashMap::new(),
         }
     }
