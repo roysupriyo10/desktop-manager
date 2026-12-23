@@ -156,6 +156,11 @@ pub fn list(kind: Kind) -> Result<Vec<Device>> {
     )
 }
 
+/// Makes a device the one in use. What plays or records moves to it.
+pub fn choose(kind: Kind, name: &str) -> Result<()> {
+    pactl(&[&format!("set-default-{}", kind.noun()), name]).map(drop)
+}
+
 /// Changes the device in use, and returns it as it is afterwards.
 pub fn change(kind: Kind, change: Change, config: &Config) -> Result<Device> {
     let mut device = list(kind)?

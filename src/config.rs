@@ -11,6 +11,8 @@ pub struct Config {
     pub light_step: u8,
     /// How many characters fit in a pop-up. The width is set in mako's config.
     pub popup_columns: usize,
+    /// What runs a program that needs a terminal: the program is added at the end.
+    pub terminal: Vec<String>,
 }
 
 impl Default for Config {
@@ -18,7 +20,8 @@ impl Default for Config {
         Self {
             volume_step: 5,
             light_step: 5,
-            popup_columns: 50,
+            popup_columns: 38,
+            terminal: vec!["foot".into()],
         }
     }
 }

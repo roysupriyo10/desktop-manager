@@ -1,0 +1,22 @@
+/* The menu over the whole screen: large type on a see-through sheet. */
+* {
+  font-family: "IosevkaTerm Nerd Font Mono";
+  font-size: 30px;
+  border-radius: 0;
+  box-shadow: none;
+}
+window { background-color: rgba(17, 17, 17, 0.86); }
+#outer-box { margin: 84px 0 0 128px; background: transparent; border: none; }
+#scroll, #inner-box { background: transparent; border: none; }
+#input {
+  background: transparent;
+  color: #cccccc;
+  font-weight: bold;
+  border: none;
+  padding: 0 12px;
+  margin: 0 0 40px 0;
+}
+#input image { min-width: 0; min-height: 0; margin: 0; padding: 0; color: transparent; }
+#entry { padding: 7px 12px; color: #b8b8b8; background: transparent; outline: none; border-left: 4px solid transparent; }
+#entry:selected { background: transparent; border-left-color: #2e9ef4; }
+#entry:selected #text { color: #ffffff; font-weight: bold; }

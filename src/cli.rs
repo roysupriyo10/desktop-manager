@@ -1,10 +1,13 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 
+use crate::attention;
 use crate::audio::{self, Kind};
 use crate::config::Config;
 use crate::level::Change;
-use crate::{brightness, popup};
+use crate::menu::{self, Menu};
+use crate::{brightness, popup, reminders};
+use chrono::Local;
 
 /// Volume, brightness and the rest of the desktop, from one command.
 #[derive(Parser)]
@@ -25,6 +28,20 @@ pub enum Command {
         /// up, down, up=20, or 60
         change: Change,
     },
+    /// The menu over the whole screen; again to close it
+    Menu {
+        #[arg(default_value = "main")]
+        first: Menu,
+    },
+    /// Show a notification for each window that wants attention, until stopped
+    Watch,
+    /// Remind me later: dm remind 25m check build. Without words, lists what is waiting
+    Remind {
+        /// Shows it now: what the timer runs
+        #[arg(long, hide = true)]
+        due: bool,
+        words: Vec<String>,
+    },
 }
 
 #[derive(clap::Args)]
@@ -43,6 +60,34 @@ pub fn run(cli: Cli) -> Result<()> {
                 return Ok(());
             };
             popup::level("Light", &screen, Some(level), &config)
+        },
+        Command::Menu { first } => {
+            let done = menu::open(first, &config);
+            if let Err(error) = &done {
+                popup::message("Menu", &format!("{error:#}"), false)?;
+            }
+            done
+        },
+        Command::Watch => attention::watch(),
+        Command::Remind { due: true, words } => popup::message("Reminder", &words.join(" "), true),
+        Command::Remind { words, .. } if words.is_empty() => {
+            for reminder in reminders::list()? {
+                println!(
+                    "{}: {}",
+                    reminders::wait(reminder.due, Local::now()),
+                    reminder.text
+                );
+            }
+            Ok(())
+        },
+        Command::Remind { words, .. } => {
+            let reminder = reminders::add(&words.join(" "))?;
+            println!(
+                "{}: {}",
+                reminders::wait(reminder.due, Local::now()),
+                reminder.text
+            );
+            Ok(())
         },
     }
 }

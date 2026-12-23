@@ -1,9 +1,17 @@
+pub mod apps;
+pub mod attention;
 pub mod audio;
+pub mod awake;
 pub mod backlight;
 pub mod brightness;
 pub mod cli;
 pub mod config;
 pub mod ddc;
 pub mod level;
+pub mod menu;
 pub mod popup;
+pub mod reminders;
+pub mod run;
 pub mod screen;
+pub mod state;
+pub mod wofi;

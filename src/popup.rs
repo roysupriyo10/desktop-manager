@@ -32,24 +32,34 @@ pub fn level(word: &str, name: &str, level: Option<u8>, config: &Config) -> Resu
         ("value", Value::from(i32::from(level.unwrap_or(0)))),
         ("transient", Value::from(true)),
     ]);
-    let text = line(word, name, level, config.popup_columns);
+    notify(
+        APP,
+        &line(word, name, level, config.popup_columns),
+        "",
+        hints,
+    )
+}
+
+/// An ordinary notification. An urgent one stays until it is dismissed.
+pub fn message(title: &str, text: &str, urgent: bool) -> Result<()> {
+    let urgency = Value::from(if urgent { 2u8 } else { 1u8 });
+    notify(
+        "Desktop",
+        title,
+        text,
+        HashMap::from([("urgency", urgency)]),
+    )
+}
+
+fn notify(app: &str, title: &str, text: &str, hints: HashMap<&str, Value>) -> Result<()> {
     zbus::blocking::Connection::session()?
         .call_method(
             Some("org.freedesktop.Notifications"),
             "/org/freedesktop/Notifications",
             Some("org.freedesktop.Notifications"),
             "Notify",
-            &(
-                APP,
-                0u32,
-                "",
-                text.as_str(),
-                "",
-                Vec::<&str>::new(),
-                hints,
-                -1i32,
-            ),
+            &(app, 0u32, "", title, text, Vec::<&str>::new(), hints, -1i32),
         )
-        .context("showing the pop-up")?;
+        .context("showing the notification")?;
     Ok(())
 }
