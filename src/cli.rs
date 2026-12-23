@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 
@@ -7,7 +9,7 @@ use crate::config::Config;
 use crate::level::Change;
 use crate::menu::{self, Menu};
 use crate::record::{self, Sound, What};
-use crate::{bar, brightness, dark, lock, lockscreen, popup, reminders};
+use crate::{bar, brightness, dark, lock, lockscreen, popup, preview, reminders};
 use chrono::Local;
 
 /// Volume, brightness and the rest of the desktop, from one command.
@@ -63,6 +65,8 @@ pub enum Command {
         #[arg(long, hide = true)]
         hold: Option<String>,
     },
+    /// Show a file that was just saved in the corner, to drag or to open
+    Preview { file: PathBuf },
     /// Show a notification for each window that wants attention, until stopped
     Watch,
     /// Remind me later: dm remind 25m check build. Without words, lists what is waiting
@@ -118,6 +122,7 @@ pub fn run(cli: Cli) -> Result<()> {
             };
             told("Recording", done)
         },
+        Command::Preview { file } => preview::show(&file),
         Command::Dark => dark::dark(),
         Command::Watch => attention::watch(),
         Command::Remind { due: true, words } => popup::message("Reminder", &words.join(" "), true),

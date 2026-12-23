@@ -64,6 +64,21 @@ pub fn during(title: &str, begun: &str, work: impl FnOnce() -> Result<String>) -
     notify(DESKTOP, title, &end, HashMap::new(), shown).map(drop)
 }
 
+/// Shows it for as long as something takes, and takes it away again.
+pub fn meanwhile<T>(title: &str, text: &str, work: impl FnOnce() -> T) -> Result<T> {
+    let hints = HashMap::from([("transient", Value::from(true))]);
+    let shown = notify(DESKTOP, title, text, hints, 0)?;
+    let done = work();
+    zbus::blocking::Connection::session()?.call_method(
+        Some("org.freedesktop.Notifications"),
+        "/org/freedesktop/Notifications",
+        Some("org.freedesktop.Notifications"),
+        "CloseNotification",
+        &shown,
+    )?;
+    Ok(done)
+}
+
 /// Shows it in place of the notification `last`, and returns the number of this one.
 fn notify(
     app: &str,

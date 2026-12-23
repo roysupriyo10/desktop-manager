@@ -10,6 +10,9 @@ pub struct Screen {
     /// What a person calls it, such as "LG HDR 4K".
     pub label: String,
     pub scale: f64,
+    /// Its size as windows see it, once Sway has said it.
+    pub width: u32,
+    pub height: u32,
 }
 
 impl Screen {
@@ -23,6 +26,8 @@ impl Screen {
             connector: connector.into(),
             label: label.into(),
             scale,
+            width: 0,
+            height: 0,
         }
     }
 
@@ -44,8 +49,11 @@ pub fn all() -> Result<Vec<Screen>> {
         .get_outputs()?;
     outputs.retain(|output| output.active);
     outputs.sort_by_key(|output| !output.focused);
-    let screen =
-        |output: &Output| Screen::new(&output.name, &output.model, output.scale.unwrap_or(1.0));
+    let screen = |output: &Output| Screen {
+        width: output.rect.width.max(0) as u32,
+        height: output.rect.height.max(0) as u32,
+        ..Screen::new(&output.name, &output.model, output.scale.unwrap_or(1.0))
+    };
     Ok(outputs.iter().map(screen).collect())
 }
 

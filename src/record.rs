@@ -36,7 +36,7 @@ pub enum Sound {
 }
 
 impl What {
-    pub const ALL: [What; 3] = [What::Area, What::Screen, What::Sound];
+    pub const ALL: [What; 3] = [What::Screen, What::Area, What::Sound];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -192,9 +192,15 @@ pub fn start(what: What, sound: Sound) -> Result<()> {
         bail!("it is recording already");
     }
     let place = match what {
-        What::Area => match output("slurp", &["-f", "%wx%h+%x+%y"]) {
-            Ok(area) => area.trim().to_string(),
-            Err(_) => return Ok(()),
+        What::Area => {
+            let how = "Drag over the part to record. Esc for none.";
+            let area = popup::meanwhile(what.label(), how, || {
+                output("slurp", &["-f", "%wx%h+%x+%y"])
+            })?;
+            match area {
+                Ok(area) => area.trim().to_string(),
+                Err(_) => return popup::message("Not recording", "no part was drawn", false),
+            }
         },
         What::Screen => screen::focused()?.connector,
         What::Sound => String::new(),
@@ -259,6 +265,12 @@ pub fn hold(what: What, sound: Sound, place: &str, config: &Config) -> Result<()
         What::Sound => &[],
     };
     let command = command(place, sound, &config.record_codec, &to);
+    // Gone before it begins, so that it is not in the picture.
+    popup::meanwhile("Recording", "Super+D and Enter stops it", || {
+        sleep(Duration::from_millis(1200))
+    })?;
+    sleep(Duration::from_millis(100));
+    let began = Local::now();
     let awake = Hold::new("recording")?;
     let recorder = Command::new(&command[0])
         .args(&command[1..])
@@ -296,5 +308,7 @@ pub fn hold(what: What, sound: Sound, place: &str, config: &Config) -> Result<()
         &format!("{how}\n{}", short(&path)),
         false,
     )?;
+    let dm = std::env::current_exe()?.to_string_lossy().into_owned();
+    detached(&words(&[&dm, "preview", &to]), None)?;
     clipboard::hold(&path)
 }

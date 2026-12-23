@@ -77,8 +77,8 @@ fn a_recording_starts_from_capture_and_the_sound_is_asked_for() {
     menu.enter();
     menu.step(CAPTURES);
     menu.enter();
-    assert_eq!(menu.path(), "~/capture/record an area");
-    let chosen = Action::Record(What::Area, Sound::Speakers);
+    assert_eq!(menu.path(), "~/capture/record the screen");
+    let chosen = Action::Record(What::Screen, Sound::Speakers);
     assert_eq!(menu.enter(), Step::Run(chosen));
 }
 
