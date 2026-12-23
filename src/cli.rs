@@ -2,11 +2,11 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 
 use crate::attention;
-use crate::audio::{self, Kind};
+use crate::audio::Kind;
 use crate::config::Config;
 use crate::level::Change;
 use crate::menu::{self, Menu};
-use crate::{brightness, dark, lock, popup, reminders};
+use crate::{brightness, dark, lock, lockscreen, popup, reminders};
 use chrono::Local;
 
 /// Volume, brightness and the rest of the desktop, from one command.
@@ -38,6 +38,9 @@ pub enum Command {
         /// Stays while it is locked: what the command above starts
         #[arg(long, hide = true)]
         hold: bool,
+        /// The lock screen itself: what that starts
+        #[arg(long, hide = true)]
+        screen: bool,
     },
     /// Lock, and turn the screens off until a key or a touch
     Dark,
@@ -61,8 +64,8 @@ pub struct LevelArgs {
 pub fn run(cli: Cli) -> Result<()> {
     let config = Config::load()?;
     match cli.command {
-        Command::Volume(args) => sound(Kind::Speaker, args.change, &config),
-        Command::Mic(args) => sound(Kind::Mic, args.change, &config),
+        Command::Volume(args) => menu::sound(Kind::Speaker, args.change, &config),
+        Command::Mic(args) => menu::sound(Kind::Mic, args.change, &config),
         Command::Light { change } => {
             let Some((screen, level)) = brightness::change(None, change, &config)? else {
                 return Ok(());
@@ -76,7 +79,8 @@ pub fn run(cli: Cli) -> Result<()> {
             }
             done
         },
-        Command::Lock { hold: true } => lock::hold(),
+        Command::Lock { hold: true, .. } => lock::hold(),
+        Command::Lock { screen: true, .. } => lockscreen::show(),
         Command::Lock { .. } => lock::lock(),
         Command::Dark => dark::dark(),
         Command::Watch => attention::watch(),
@@ -101,10 +105,4 @@ pub fn run(cli: Cli) -> Result<()> {
             Ok(())
         },
     }
-}
-
-fn sound(kind: Kind, change: Change, config: &Config) -> Result<()> {
-    let device = audio::change(kind, change, config)?;
-    let shown = (!device.muted).then_some(device.level);
-    popup::level(kind.word(), &device.label, shown, config)
 }

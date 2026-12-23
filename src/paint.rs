@@ -19,6 +19,9 @@ const FIRST_ROW: f32 = 90.0;
 const LABEL: f32 = 48.0;
 const HINT: f32 = 468.0;
 const GAP: f32 = 24.0;
+/// The lock screen's: its large letters, and where its prompt starts.
+const CLOCK: f32 = 132.0;
+const PROMPT: f32 = 236.0;
 
 type Colour = [f32; 3];
 const WHITE: Colour = [1.0, 1.0, 1.0];
@@ -131,8 +134,20 @@ impl Sheet<'_> {
         end: f32,
         colour: Colour,
     ) -> f32 {
+        self.write_large(LETTER, font, text, (x, middle, end), colour)
+    }
+
+    /// The same with letters of any height, from `x`, on `middle`, to `end`.
+    fn write_large(
+        &mut self,
+        letter: f32,
+        font: &FontRef,
+        text: &str,
+        (x, middle, end): (f32, f32, f32),
+        colour: Colour,
+    ) -> f32 {
         let units = font.units_per_em().unwrap_or(1000.0);
-        let size = PxScale::from(LETTER * self.scale * font.height_unscaled() / units);
+        let size = PxScale::from(letter * self.scale * font.height_unscaled() / units);
         let sized = font.as_scaled(size);
         let step = sized.h_advance(font.glyph_id('0'));
         let base = middle * self.scale + (sized.ascent() + sized.descent()) / 2.0;
@@ -208,4 +223,48 @@ impl Sheet<'_> {
             }
         }
     }
+
+    /// The lock screen: the time, the prompt for the password, and what came meanwhile.
+    pub fn draw_lock(&mut self, lock: &Lock, fonts: &Fonts) {
+        self.pixels.fill(0);
+        let end = self.width as f32 / self.scale;
+        let time = (LABEL, CLOCK / 2.0, end);
+        self.write_large(CLOCK, &fonts.bold, &lock.time, time, WHITE);
+        let middle = CLOCK + ROW / 2.0;
+        self.write(&fonts.medium, &lock.date, LABEL, middle, end, TEXT);
+
+        let middle = PROMPT + ROW / 2.0;
+        let prompt = format!("{} $ ", lock.person);
+        let after = self.write(&fonts.bold, &prompt, LABEL, middle, end, ACCENT);
+        let dots = "•".repeat(lock.letters);
+        let caret = self.write(&fonts.bold, &dots, after, middle, end, WHITE);
+        self.block(caret, middle - 17.0, 2.0, 34.0, ACCENT);
+        let colour = if lock.wrong { SHELL } else { TEXT };
+        self.write(&fonts.medium, lock.note, caret + 8.0, middle, end, colour);
+
+        for (line, (app, title)) in lock.notices.iter().enumerate() {
+            let middle = PROMPT + ROW * (line as f32 + 2.5);
+            self.write(&fonts.medium, app, LABEL, middle, HINT - GAP, WHITE);
+            self.write(&fonts.medium, title, HINT, middle, end, TEXT);
+        }
+    }
+}
+
+/// How many notifications a lock screen of that height has room for.
+pub fn lock_room(height: u32) -> usize {
+    ((height as f32 - PROMPT) / ROW - 3.0).max(0.0) as usize
+}
+
+/// What the lock screen says.
+pub struct Lock<'a> {
+    pub time: String,
+    pub date: String,
+    pub person: &'a str,
+    /// How many letters are typed.
+    pub letters: usize,
+    /// Said after them.
+    pub note: &'a str,
+    pub wrong: bool,
+    /// Each one's app and title.
+    pub notices: &'a [(String, String)],
 }

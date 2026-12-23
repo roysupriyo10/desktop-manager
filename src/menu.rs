@@ -17,7 +17,7 @@ use crate::paint::Fonts;
 use crate::run::{detached, output, words, Turn};
 use crate::screen::{self, Screen};
 use crate::state::{Notice, State};
-use crate::{attention, awake, brightness, popup, reminders, shell, window};
+use crate::{awake, brightness, popup, reminders, shell, window};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Menu {
@@ -113,6 +113,8 @@ pub enum Action {
     Terminal(&'static str),
     Use(Kind, String),
     Mute(Kind),
+    /// The new level of the speaker or mic in use.
+    Volume(Kind, u8),
     /// A screen and its new level.
     Light(String, u8),
     /// A notification that waits: what clicking it does.
@@ -222,10 +224,11 @@ impl Menu {
         match self {
             Menu::Remind => "25m check build",
             Menu::Level(_) => "a percentage, such as 65",
+            Menu::Sound => "type to search, or a percentage such as 40",
             Menu::Password(_) => "its password, Tab shows it",
             Menu::Dns => "type to search, or an address such as 9.9.9.9",
             Menu::Shell => "a command, or part of one you ran before",
-            Menu::Main => "type to search, ! to run a command",
+            Menu::Main => "type to search, volume 40, ! to run a command",
             _ => "type to search",
         }
     }
@@ -235,8 +238,9 @@ impl Menu {
             Menu::Main => main_rows(state),
             Menu::Apps => state.apps.iter().map(|app| app_row(app, "")).collect(),
             Menu::Sound => {
-                let list = |kind, hint: &'static str, devices: &[audio::Device]| {
+                let list = |kind, what: &'static str, devices: &[audio::Device]| {
                     let line = move |device: &audio::Device| {
+                        let hint = format!("{what}, {}", loudness(device));
                         let action = Action::Use(kind, device.name.clone());
                         Row {
                             tick: device.current,
@@ -314,26 +318,15 @@ pub fn shell_row(command: &str) -> Row {
 
 /// Enter on one that still waits does what clicking it does.
 fn notice_row(notice: &Notice) -> Row {
-    let (summary, body) = (notice.summary.trim(), notice.body.trim());
-    // `dm watch` speaks for the window, so the window's app is the one to name.
-    let window = summary.strip_suffix(attention::WANTS);
-    let app = window.unwrap_or(&notice.app_name).trim();
-    let summary = window.map_or(summary, |_| attention::WANTS.trim());
-    let mut hint = [summary, body].map(str::to_string);
-    hint.iter_mut()
-        .for_each(|part| *part = part.replace('\n', " "));
-    let mut hint: String = hint
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(": ");
-    let action = if notice.waiting {
-        hint.insert_str(0, "waiting, ");
-        Action::Notice(notice.id)
+    let (app, title) = notice.head();
+    let parts = [title, notice.body.trim()].into_iter();
+    let parts: Vec<&str> = parts.filter(|part| !part.is_empty()).collect();
+    let words = parts.join(": ").replace('\n', " ");
+    if notice.waiting {
+        row(app, format!("waiting, {words}"), Action::Notice(notice.id))
     } else {
-        Action::Nothing
-    };
-    row(if app.is_empty() { "App" } else { app }, hint, action)
+        row(app, words, Action::Nothing)
+    }
 }
 
 fn app_row(app: &App, hint: &str) -> Row {
@@ -345,14 +338,7 @@ fn main_rows(state: &State) -> Vec<Row> {
         .speakers
         .iter()
         .find(|device| device.current)
-        .map(|device| {
-            let level = if device.muted {
-                "muted".into()
-            } else {
-                format!("{}%", device.level)
-            };
-            format!("{} {level}", device.label)
-        });
+        .map(|device| format!("{} {}", device.label, loudness(device)));
     let waiting = match state.reminders.len() {
         0 => String::new(),
         many => format!("{many} waiting"),
@@ -573,6 +559,14 @@ fn levels((screen, now): &(Screen, Option<u8>)) -> Vec<Row> {
     LEVELS.map(one).into()
 }
 
+fn loudness(device: &audio::Device) -> String {
+    if device.muted {
+        "muted".into()
+    } else {
+        format!("{}%", device.level)
+    }
+}
+
 fn mute_rows(state: &State) -> Vec<Row> {
     let one = |kind, devices: &[audio::Device], what: &str| {
         let device = devices.iter().find(|device| device.current)?;
@@ -585,6 +579,13 @@ fn mute_rows(state: &State) -> Vec<Row> {
         .into_iter()
         .chain(one(Kind::Mic, &state.mics, "mic"))
         .collect()
+}
+
+/// Changes the speaker or the mic in use, and shows how it is then.
+pub fn sound(kind: Kind, change: Change, config: &Config) -> Result<()> {
+    let device = audio::change(kind, change, config)?;
+    let shown = (!device.muted).then_some(device.level);
+    popup::level(kind.word(), &device.label, shown, config)
 }
 
 /// Does what was chosen.
@@ -606,11 +607,8 @@ fn act(action: Action, config: &Config) -> Result<()> {
             let level = (!device.muted).then_some(device.level);
             popup::level(kind.word(), &device.label, level, config)?;
         },
-        Action::Mute(kind) => {
-            let device = audio::change(kind, Change::Mute, config)?;
-            let level = (!device.muted).then_some(device.level);
-            popup::level(kind.word(), &device.label, level, config)?;
-        },
+        Action::Mute(kind) => sound(kind, Change::Mute, config)?,
+        Action::Volume(kind, level) => sound(kind, Change::To(level), config)?,
         Action::Light(connector, level) => {
             let screen = screen::all()?
                 .into_iter()

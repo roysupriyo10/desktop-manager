@@ -76,9 +76,9 @@ fn sound_lists_speakers_then_mics_and_ticks_those_in_use() {
         .map(|row| (row.label.as_str(), row.hint.as_str(), row.tick))
         .collect();
     let expected = [
-        ("LG HDR 4K", "speaker", false),
-        ("Headphones", "speaker", true),
-        ("Digital Microphone", "mic", true),
+        ("LG HDR 4K", "speaker, 40%", false),
+        ("Headphones", "speaker, 40%", true),
+        ("Digital Microphone", "mic, 40%", true),
     ];
     assert_eq!(shown[..3], expected);
 }

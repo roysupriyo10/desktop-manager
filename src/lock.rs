@@ -1,35 +1,20 @@
-//! Locking the screen. swaylock does it; what is added is that no key counts twice while it is up.
-//!
-//! A held key is counted again by each app itself, until Sway says that it was let go. Sway can't
-//! say so while it turns the screens on, so the one tap that wakes them would fill the password
-//! with dozens of that letter.
+//! Locking the screen: starts the lock screen, and stands by for it. Should it fail, Sway keeps
+//! the screens covered with nothing to type a password in, so swaylock takes its place.
 
-use std::io::Read;
-use std::os::unix::fs::MetadataExt;
+use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 
 use anyhow::{bail, Context, Result};
-use swayipc::Connection;
 
-use crate::run::output;
+use crate::run::Turn;
 
-const LOCKER: [&str; 5] = ["swaylock", "--color", "000000", "--ready-fd", "1"];
-
-fn locked() -> bool {
-    // SAFETY: getuid takes nothing and can't fail.
-    let me = unsafe { libc::getuid() };
-    let mine = |entry: &std::fs::DirEntry| entry.metadata().is_ok_and(|about| about.uid() == me);
-    let name = |entry: &std::fs::DirEntry| std::fs::read_to_string(entry.path().join("comm"));
-    std::fs::read_dir("/proc").is_ok_and(|all| {
-        all.flatten()
-            .any(|one| mine(&one) && name(&one).is_ok_and(|name| name.trim() == LOCKER[0]))
-    })
-}
+const TURN: &str = "lock";
+const SPARE: [&str; 5] = ["swaylock", "--color", "111111", "--ready-fd", "1"];
 
 /// Locks, and returns once the screen is covered: what waits for it may then let the laptop sleep.
 pub fn lock() -> Result<()> {
-    if locked() {
+    if Turn::taken(TURN).is_some() {
         return Ok(());
     }
     let mut hold = Command::new(std::env::current_exe()?);
@@ -51,32 +36,40 @@ pub fn lock() -> Result<()> {
         .context("the lock says nothing")?
         .read(&mut ready)?;
     if told == 0 {
-        bail!("swaylock ended before the screen was locked");
+        bail!("it ended before the screen was locked");
     }
     Ok(())
 }
 
-/// How often a held key counts, in a second. None where Sway can't be asked.
-fn repeat_rate() -> Option<i64> {
-    let inputs = output("swaymsg", &["-t", "get_inputs", "-r"]).ok()?;
-    let inputs: Vec<serde_json::Value> = serde_json::from_str(&inputs).ok()?;
-    inputs
-        .iter()
-        .find_map(|input| input.get("repeat_rate")?.as_i64())
-        .filter(|rate| *rate > 0)
-}
-
-/// Stays while the screen is locked. The lock matters most: whatever else fails, it goes on.
+/// Stays while the screen is locked.
 pub fn hold() -> Result<()> {
-    let mut sway = Connection::new().ok();
-    let rate = repeat_rate().unwrap_or(25);
-    let mut set = |rate: i64| {
-        if let Some(sway) = &mut sway {
-            let _ = sway.run_command(format!("input type:keyboard repeat_rate {rate}"));
-        }
+    let Some(_turn) = Turn::take(TURN, "")? else {
+        // Another was faster, and the screen is locked or about to be.
+        println!();
+        return Ok(());
     };
-    set(0);
-    let ended = Command::new(LOCKER[0]).args(&LOCKER[1..]).status();
-    set(rate);
-    ended.context("starting swaylock").map(drop)
+    let screen = Command::new(std::env::current_exe()?)
+        .args(["lock", "--screen"])
+        .status();
+    if screen.is_ok_and(|end| end.success()) {
+        return Ok(());
+    }
+    let mut spare = Command::new(SPARE[0])
+        .args(&SPARE[1..])
+        .stdout(Stdio::piped())
+        .spawn()
+        .context("starting swaylock")?;
+    // Its word that the screen is covered is passed on, to whoever may be gone by now: swaylock
+    // itself would end over that.
+    let mut ready = [0];
+    let mut said = spare.stdout.take().context("swaylock says nothing")?;
+    if said.read(&mut ready)? > 0 {
+        let mut output = std::io::stdout();
+        let _ = output.write_all(&ready).and_then(|()| output.flush());
+    }
+    let end = spare.wait()?;
+    if !end.success() {
+        bail!("swaylock ended without the password");
+    }
+    Ok(())
 }

@@ -7,6 +7,7 @@ use std::net::IpAddr;
 
 use chrono::{DateTime, Local};
 
+use crate::audio::{Device, Kind};
 use crate::menu::{shell_row, Action, Menu, Row};
 use crate::network::{self, Network, Wifi};
 use crate::reminders;
@@ -47,6 +48,17 @@ pub enum Step {
     Stay,
     Close,
     Run(Action),
+}
+
+/// Makes the action that sets a level.
+type Set = Box<dyn Fn(u8) -> Action>;
+
+/// Takes "volume 40" apart. None without a number at the end.
+fn numbered(typed: &str) -> Option<(&str, &str)> {
+    let (what, number) = typed.rsplit_once(' ').unwrap_or(("", typed));
+    let number = number.trim();
+    let first = number.chars().next()?;
+    first.is_ascii_digit().then_some((what.trim(), number))
 }
 
 /// How well a row fits the words: smaller is better, none when a word is missing.
@@ -296,7 +308,7 @@ impl Browser {
         }
     }
 
-    /// What the words typed would do, where they are no search: a reminder, a screen's level, a
+    /// What the words typed would do, where they are no search: a reminder, a level, a
     /// password or an address.
     /// None there means that they do nothing yet.
     fn typed_action(&self) -> Option<Option<(Action, String, String)>> {
@@ -322,6 +334,16 @@ impl Browser {
                             (action, format!("{level}%"), screen.label.clone())
                         }),
                 )
+            },
+            Menu::Main | Menu::Sound => {
+                let (what, number) = numbered(typed)?;
+                let what = match (what, level.menu) {
+                    ("", Menu::Sound) => "volume",
+                    (what, _) => what,
+                };
+                let level = number.trim_end_matches('%').parse::<u8>().ok();
+                let level = level.filter(|level| *level <= 100);
+                self.set(what, level)
             },
             Menu::Password(_) => {
                 let wifi = self.joining.as_ref()?;
@@ -349,11 +371,36 @@ impl Browser {
         }
     }
 
+    /// "volume 40", "mic 60" or "light 80": the new level of what is in use, or what else to type
+    /// where there is no such level. None where the words are a search.
+    fn set(&self, what: &str, level: Option<u8>) -> Option<Option<(Action, String, String)>> {
+        let sound = |kind, devices: &[Device]| {
+            let device = devices.iter().find(|device| device.current)?;
+            Some((
+                device.label.clone(),
+                Box::new(move |level| Action::Volume(kind, level)) as Set,
+            ))
+        };
+        let (label, action): (String, Set) = match what {
+            "volume" | "vol" | "sound" => sound(Kind::Speaker, &self.state.speakers)?,
+            "mic" => sound(Kind::Mic, &self.state.mics)?,
+            "light" | "brightness" => {
+                let (screen, _) = self.state.screens.first()?;
+                let connector = screen.connector.clone();
+                let light = move |level| Action::Light(connector.clone(), level);
+                (screen.label.clone(), Box::new(light))
+            },
+            _ => return None,
+        };
+        Some(level.map(|level| (action(level), format!("{level}%"), label)))
+    }
+
     /// What Enter would make of the words typed, in place of the rows: its time or level, and
     /// its words. Without the first, the words say what to type.
     pub fn preview(&self) -> Option<(String, String)> {
         let hint = match self.level().menu {
             Menu::Level(_) => "a percentage from 1 to 100",
+            Menu::Main | Menu::Sound => "a percentage up to 100",
             Menu::Password(_) => "at least 8 letters",
             Menu::Dns => "one or more whole addresses, such as 9.9.9.9 149.112.112.112",
             _ => "25m check build, or 15:30 call home",

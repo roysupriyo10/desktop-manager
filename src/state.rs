@@ -8,6 +8,7 @@ use anyhow::Result;
 use serde::Deserialize;
 
 use crate::apps::{self, App};
+use crate::attention::WANTS;
 use crate::audio::{self, Device, Kind};
 use crate::awake;
 use crate::bus::{self, Objects};
@@ -29,6 +30,17 @@ pub struct Notice {
     pub summary: String,
     #[serde(default)]
     pub body: String,
+}
+
+impl Notice {
+    /// Whose it is and its title. `dm watch` speaks for a window, whose app is the one to name.
+    pub fn head(&self) -> (&str, &str) {
+        let title = self.summary.trim();
+        let window = title.strip_suffix(WANTS);
+        let app = window.unwrap_or(&self.app_name).trim();
+        let app = if app.is_empty() { "App" } else { app };
+        (app, window.map_or(title, |_| WANTS.trim()))
+    }
 }
 
 #[derive(Default)]
@@ -78,7 +90,7 @@ fn battery() -> Option<String> {
 }
 
 /// What waits on the screen, and then what has been shown and gone, the newest first.
-fn notices() -> Result<Vec<Notice>> {
+pub fn notices() -> Result<Vec<Notice>> {
     let read = |list: &str, waiting: bool| -> Result<Vec<Notice>> {
         let mut notices: Vec<Notice> = serde_json::from_str(&output("makoctl", &[list, "-j"])?)?;
         notices.retain(|notice| notice.app_name != crate::popup::APP);

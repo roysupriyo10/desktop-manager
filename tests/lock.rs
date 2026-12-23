@@ -1,38 +1,35 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-/// A swaylock that says it is ready after a moment and is unlocked a while later, and a swaymsg.
-fn desk(locker: &str) -> std::path::PathBuf {
-    let place =
-        std::env::temp_dir().join(format!("dm-lock-{}-{}", std::process::id(), locker.len()));
+/// A place without a screen, where the lock screen can only fail, and a swaylock of our own.
+fn desk(spare: &str) -> PathBuf {
+    let name = format!("dm-lock-{}-{}", std::process::id(), spare.len());
+    let place = std::env::temp_dir().join(name);
     fs::create_dir_all(&place).unwrap();
-    for (name, script) in [
-        ("swaylock", locker),
-        ("swaymsg", "echo '[{\"repeat_rate\": 25}]'"),
-    ] {
-        let path = place.join(name);
-        fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    let path = place.join("swaylock");
+    fs::write(&path, format!("#!/bin/sh\n{spare}\n")).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     place
 }
 
-fn lock(place: &std::path::Path) -> (bool, Duration) {
+fn lock(place: &Path) -> (bool, Duration) {
     let path = format!("{}:{}", place.display(), std::env::var("PATH").unwrap());
     let start = Instant::now();
     let status = Command::new(env!("CARGO_BIN_EXE_dm"))
         .arg("lock")
         .env("PATH", path)
-        .env("SWAYSOCK", place.join("none"))
+        .env("XDG_RUNTIME_DIR", place)
+        .env_remove("WAYLAND_DISPLAY")
         .status()
         .unwrap();
     (status.success(), start.elapsed())
 }
 
 #[test]
-fn it_returns_when_the_screen_is_covered_and_not_before() {
+fn swaylock_takes_over_when_the_lock_screen_fails() {
     let place = desk("sleep 0.3; echo; exec >&-; sleep 2");
     let (locked, took) = lock(&place);
     assert!(locked);
@@ -41,6 +38,10 @@ fn it_returns_when_the_screen_is_covered_and_not_before() {
         took < Duration::from_millis(1500),
         "waited for the unlock: {took:?}"
     );
+    // It is there still, though nobody listens to it any more.
+    std::thread::sleep(Duration::from_millis(300));
+    let (again, took) = lock(&place);
+    assert!(again && took < Duration::from_millis(250), "locked already");
     fs::remove_dir_all(place).unwrap();
 }
 

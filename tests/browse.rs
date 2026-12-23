@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use chrono::Local;
 use desktop_manager::apps::App;
+use desktop_manager::audio::{Device, Kind};
 use desktop_manager::browse::{Browser, Step};
 use desktop_manager::menu::{Action, Menu, Power};
 use desktop_manager::network::{tidy, Link, Lock, Network, Vpn, Wifi};
@@ -359,4 +360,56 @@ fn the_vpn_can_be_turned_off_from_the_moment_it_is_turned_on() {
     }
     menu.renew(network(Vpn::New));
     assert_eq!(shown(&menu)[0], "Set up the VPN");
+}
+
+#[test]
+fn a_volume_is_typed_like_a_screens_level() {
+    let device = |label: &str| Device {
+        name: label.into(),
+        label: label.into(),
+        level: 30,
+        muted: false,
+        current: true,
+    };
+    let sounds = |first| {
+        let state = State {
+            speakers: vec![device("Headphones")],
+            mics: vec![device("Laptop mic")],
+            ..State::default()
+        };
+        Browser::new(first, state, Local::now(), HashMap::new())
+    };
+    let mut menu = sounds(Menu::Sound);
+    menu.type_text("65");
+    let shown = |value: &str, words: &str| Some((value.to_string(), words.to_string()));
+    assert_eq!(menu.preview(), shown("65%", "Headphones"));
+    assert_eq!(menu.enter(), Step::Run(Action::Volume(Kind::Speaker, 65)));
+    menu.type_text("0");
+    assert_eq!(menu.enter(), Step::Stay, "650%");
+    menu.clear();
+    menu.type_text("mic 0%");
+    assert_eq!(menu.preview(), shown("0%", "Laptop mic"));
+    assert_eq!(menu.enter(), Step::Run(Action::Volume(Kind::Mic, 0)));
+    menu.clear();
+    menu.type_text("mic");
+    assert_eq!(menu.preview(), None, "a search");
+    assert_eq!(chosen(&menu), "Laptop mic", "by its hint");
+    // From the first page too, with the word before it.
+    let mut menu = sounds(Menu::Main);
+    menu.type_text("volume 37");
+    assert_eq!(menu.preview(), shown("37%", "Headphones"));
+    assert_eq!(menu.enter(), Step::Run(Action::Volume(Kind::Speaker, 37)));
+    menu.clear();
+    menu.type_text("mic 60");
+    assert_eq!(menu.enter(), Step::Run(Action::Volume(Kind::Mic, 60)));
+    menu.clear();
+    menu.type_text("volume");
+    assert_eq!(chosen(&menu), "Sound", "the page of its own");
+    let mut menu = browser(Menu::Main);
+    menu.type_text("light 70");
+    let light = Action::Light("HDMI-A-1".into(), 70);
+    assert_eq!(menu.enter(), Step::Run(light), "the screen in use");
+    menu.clear();
+    menu.type_text("75");
+    assert_eq!(menu.preview(), None, "a search");
 }

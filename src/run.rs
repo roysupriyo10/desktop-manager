@@ -87,7 +87,8 @@ impl Turn {
         Self { file }.say(word)
     }
 
-    fn say(mut self, word: &str) -> Result<Self> {
+    /// Changes the word for the others.
+    pub fn say(mut self, word: &str) -> Result<Self> {
         self.file.set_len(0)?;
         self.file.rewind()?;
         write!(self.file, "{word}")?;

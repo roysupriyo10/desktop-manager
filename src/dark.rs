@@ -20,6 +20,9 @@ use wayland_protocols::ext::idle_notify::v1::client::{
 use crate::lock;
 use crate::run::Turn;
 
+/// Where it takes its turn, for the lock screen to know that a key only woke the screens.
+pub const TURN: &str = "dark";
+
 /// How long nothing is touched before a touch counts: the keys that asked for this are let go
 /// by then. As long after waking, the same keys don't turn the screens off again.
 const QUIET: Duration = Duration::from_secs(1);
@@ -89,7 +92,7 @@ fn light(sway: &mut Sway, screens: &[String]) -> Result<()> {
 /// Locks, turns the screens off, and turns the same ones on at the first key or touch. Where they
 /// are off already without this waiting, it turns them on.
 pub fn dark() -> Result<()> {
-    let Some(_turn) = Turn::take("dark", "")? else {
+    let Some(turn) = Turn::take(TURN, &std::process::id().to_string())? else {
         return Ok(());
     };
     let mut sway = Sway::new().context("connecting to Sway")?;
@@ -103,6 +106,7 @@ pub fn dark() -> Result<()> {
     sway.run_command("output * power off")?;
     let waited = watch.wait();
     light(&mut sway, &screens)?;
+    let _turn = turn.say("")?;
     sleep(QUIET);
     locked.and(waited)
 }
