@@ -109,6 +109,21 @@ fn clicks(bus: &Bus, shown: &Shown) -> Result<()> {
     Ok(())
 }
 
+/// Takes the urgent mark off a window, and shows its notification instead.
+fn calm(sway: &mut Connection, bus: &Bus, shown: &Shown, window: &Node) -> Result<()> {
+    sway.run_command(format!("[con_id={}] urgent disable", window.id))?;
+    let before = shown
+        .with(|shown| shown.get(&window.id).copied())
+        .unwrap_or(0);
+    match show(bus, window, before) {
+        Ok(id) => {
+            shown.with(|shown| shown.insert(window.id, id));
+        },
+        Err(error) => eprintln!("showing {}: {error:#}", name_of(window)),
+    }
+    Ok(())
+}
+
 pub fn watch() -> Result<()> {
     let bus = Bus::session().context("connecting to the message bus")?;
     let shown = Shown::default();
@@ -123,6 +138,11 @@ pub fn watch() -> Result<()> {
             std::process::exit(1);
         }
     });
+    // Those that asked before the watch began.
+    let tree = sway.get_tree()?;
+    for window in tree.iter().filter(|node| node.urgent && node.pid.is_some()) {
+        calm(&mut sway, &bus, &shown, window)?;
+    }
     for event in events {
         let Event::Window(event) = event? else {
             continue;
@@ -133,18 +153,7 @@ pub fn watch() -> Result<()> {
             ..
         } = *event;
         match change {
-            WindowChange::Urgent if window.urgent => {
-                sway.run_command(format!("[con_id={}] urgent disable", window.id))?;
-                let before = shown
-                    .with(|shown| shown.get(&window.id).copied())
-                    .unwrap_or(0);
-                match show(&bus, &window, before) {
-                    Ok(id) => {
-                        shown.with(|shown| shown.insert(window.id, id));
-                    },
-                    Err(error) => eprintln!("showing {}: {error:#}", name_of(&window)),
-                }
-            },
+            WindowChange::Urgent if window.urgent => calm(&mut sway, &bus, &shown, &window)?,
             WindowChange::Focus | WindowChange::Close => {
                 if let Some(id) = shown.with(|shown| shown.remove(&window.id)) {
                     close(&bus, id);
