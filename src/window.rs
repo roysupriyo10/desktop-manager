@@ -1,6 +1,7 @@
 //! The menu's window: one sheet over the whole screen, from the first key to the last. The
 //! backdrop is a single stretched pixel, so only the sheet of text is ever drawn again.
 
+use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -8,7 +9,13 @@ use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
     delegate_registry,
     output::{OutputHandler, OutputState},
-    reexports::{calloop::EventLoop, calloop_wayland_source::WaylandSource},
+    reexports::{
+        calloop::{
+            channel::{self, Event, Sender},
+            EventLoop,
+        },
+        calloop_wayland_source::WaylandSource,
+    },
     registry::{ProvidesRegistryState, RegistryState, SimpleGlobal},
     registry_handlers,
     seat::{
@@ -44,9 +51,12 @@ use wayland_protocols::wp::{
 
 use crate::browse::{Browser, Step};
 use crate::menu::Action;
+use crate::network::{self, Network};
 use crate::paint::{self, Fonts, Sheet, BACKDROP};
 
 struct Window {
+    /// Brings the networks in reach, from the thread that looks for them.
+    news: Sender<Network>,
     registry: RegistryState,
     outputs: OutputState,
     seats: SeatState,
@@ -113,7 +123,18 @@ pub fn show(
     WaylandSource::new(connection.clone(), queue)
         .insert(events.handle())
         .map_err(|error| anyhow::anyhow!("listening to the screen: {error}"))?;
+    let (news, heard) = channel::channel();
+    events
+        .handle()
+        .insert_source(heard, |event, (), window: &mut Window| {
+            if let Event::Msg(network) = event {
+                window.menu.renew(network);
+                window.draw();
+            }
+        })
+        .map_err(|error| anyhow::anyhow!("listening to the network: {error}"))?;
     let mut window = Window {
+        news,
         registry: RegistryState::new(&globals),
         outputs: OutputState::new(&globals, &qh),
         seats: SeatState::new(&globals, &qh),
@@ -143,6 +164,7 @@ pub fn show(
             .map(|(_, due)| due.saturating_duration_since(Instant::now()));
         events.dispatch(wait, &mut window)?;
         window.hold();
+        window.look();
     }
     let chosen = window.end.take().flatten();
     // The last picture is off the screen before anything chosen begins.
@@ -152,6 +174,19 @@ pub fn show(
 }
 
 impl Window {
+    /// Looks for Wi-Fi networks for as long as the menu is open, once their list has been.
+    fn look(&mut self) {
+        if self.menu.wants_look() {
+            let news = self.news.clone();
+            thread::spawn(move || {
+                let heard = |network| news.send(network).is_ok();
+                if network::look(heard).is_err() {
+                    network::now().map(heard).ok();
+                }
+            });
+        }
+    }
+
     fn draw(&mut self) {
         let Some((width, height)) = self.size else {
             return;
@@ -218,6 +253,7 @@ impl Window {
             (key, ctrl) => {
                 match (key, ctrl) {
                     (Keysym::Tab, _) if menu.in_shell() => menu.take(),
+                    (Keysym::Tab, _) if menu.in_password() => menu.bare(),
                     (Keysym::Down | Keysym::Tab, _) | (Keysym::j | Keysym::n, true) => menu.turn(1),
                     (Keysym::Up | Keysym::ISO_Left_Tab, _) | (Keysym::k | Keysym::p, true) => {
                         menu.turn(-1)

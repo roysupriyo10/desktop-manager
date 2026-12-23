@@ -1,11 +1,14 @@
 //! Moving about in the menu: what is typed, what it finds, and which line is chosen. Knows nothing
 //! of how it is drawn.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::net::IpAddr;
 
 use chrono::{DateTime, Local};
 
 use crate::menu::{shell_row, Action, Menu, Row};
+use crate::network::{self, Network, Wifi};
 use crate::reminders;
 use crate::shell;
 use crate::state::State;
@@ -29,6 +32,10 @@ pub struct Browser {
     levels: Vec<Level>,
     /// How many rows the screen has room for.
     room: usize,
+    /// Whether a password is shown as it is.
+    bare: bool,
+    /// Whether the networks in reach are being looked for.
+    looking: Option<bool>,
 }
 
 /// What a key or a click leads to.
@@ -142,6 +149,8 @@ impl Browser {
             now,
             levels: vec![level],
             room: usize::MAX,
+            bare: false,
+            looking: None,
         }
     }
 
@@ -170,12 +179,72 @@ impl Browser {
                     .map_or("", |(screen, _)| &screen.label);
                 format!("{}/{screen}", menu.path())
             },
+            Menu::Password(place) => {
+                let wifi = self.state.network.nearby.get(place);
+                let name = wifi.map(Wifi::name).unwrap_or_default();
+                format!("{}/{name}", menu.path())
+            },
             _ => menu.path().into(),
         }
     }
 
     pub fn typed(&self) -> &str {
         &self.level().typed
+    }
+
+    /// What is typed, as it is drawn: a password only when it is asked for.
+    pub fn written(&self) -> Cow<'_, str> {
+        let typed = self.typed();
+        if self.in_password() && !self.bare {
+            "•".repeat(typed.chars().count()).into()
+        } else {
+            typed.into()
+        }
+    }
+
+    pub fn in_password(&self) -> bool {
+        matches!(self.level().menu, Menu::Password(_))
+    }
+
+    /// Shows the password that is typed, or hides it again.
+    pub fn bare(&mut self) {
+        self.bare = !self.bare;
+    }
+
+    /// True once: when the list of networks has been opened, and is to be read afresh.
+    pub fn wants_look(&mut self) -> bool {
+        let new = self.level().menu == Menu::Wifi && self.looking.is_none();
+        if new {
+            self.looking = Some(true);
+        }
+        new
+    }
+
+    /// Takes in how the network is now. The choice stays on its line, wherever that went.
+    pub fn renew(&mut self, network: Network) {
+        self.looking = Some(false);
+        // A password is being typed for a network by its place in the list.
+        if self.in_password() {
+            return;
+        }
+        self.state.network = network;
+        for level in &mut self.levels {
+            if !matches!(level.menu, Menu::Network | Menu::Wifi) {
+                continue;
+            }
+            let chosen = level.shown.get(level.chosen);
+            let chosen = chosen.map(|place| level.rows[*place].label.clone());
+            let (line, top) = (level.chosen, level.top);
+            level.rows = level.menu.rows(&self.state, self.now);
+            level.kept = level.rows.len();
+            level.find();
+            let same = |place: &usize| Some(&level.rows[*place].label) == chosen.as_ref();
+            // The first line is where nobody has chosen yet.
+            if let Some(place) = level.shown.iter().position(same).filter(|_| line > 0) {
+                (level.chosen, level.top) = (place, top);
+            }
+        }
+        self.scroll();
     }
 
     /// Whether what is typed is a command.
@@ -198,10 +267,14 @@ impl Browser {
 
     /// What an empty prompt says.
     pub fn suggestion(&self) -> &'static str {
-        self.level().menu.suggestion()
+        match (self.level().menu, self.looking) {
+            (Menu::Wifi, Some(true)) => "looking for networks",
+            (menu, _) => menu.suggestion(),
+        }
     }
 
-    /// What the words typed would do, where they are no search: a reminder, or a screen's level.
+    /// What the words typed would do, where they are no search: a reminder, a screen's level, a
+    /// password or an address.
     /// None there means that they do nothing yet.
     fn typed_action(&self) -> Option<Option<(Action, String, String)>> {
         let level = self.level();
@@ -227,6 +300,28 @@ impl Browser {
                         }),
                 )
             },
+            Menu::Password(place) => {
+                let wifi = self.state.network.nearby.get(place)?;
+                let password = level.typed.clone();
+                Some(wifi.lock.fits(&password).then(|| {
+                    let action = Action::Join(wifi.ssid.clone(), Some(password));
+                    (
+                        action,
+                        "Enter".into(),
+                        format!("connects to {}", wifi.name()),
+                    )
+                }))
+            },
+            // A name is a search; an address starts with a number, or has a colon.
+            Menu::Dns
+                if typed.starts_with(|one: char| one.is_ascii_digit()) || typed.contains(':') =>
+            {
+                let link = self.state.network.link.as_ref()?;
+                Some(network::addresses(typed).map(|servers| {
+                    let shown: Vec<String> = servers.iter().map(IpAddr::to_string).collect();
+                    (Action::Dns(servers), shown.join(", "), link.name.clone())
+                }))
+            },
             _ => None,
         }
     }
@@ -236,6 +331,8 @@ impl Browser {
     pub fn preview(&self) -> Option<(String, String)> {
         let hint = match self.level().menu {
             Menu::Level(_) => "a percentage from 1 to 100",
+            Menu::Password(_) => "at least 8 letters",
+            Menu::Dns => "one or more whole addresses, such as 9.9.9.9 149.112.112.112",
             _ => "25m check build, or 15:30 call home",
         };
         self.typed_action().map(|action| {
@@ -378,6 +475,7 @@ impl Browser {
             return;
         }
         let level = Level::new(menu, menu.rows(&self.state, self.now));
+        self.bare = false;
         self.levels.push(level);
         self.scroll();
     }

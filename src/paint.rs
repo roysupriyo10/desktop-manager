@@ -171,8 +171,8 @@ impl Sheet<'_> {
             (" $ ", ACCENT)
         };
         let after = self.write(&fonts.bold, sign, after, middle, end, colour);
-        let typed = menu.typed();
-        let caret = self.write(&fonts.bold, typed, after, middle, end, TEXT);
+        let typed = menu.written();
+        let caret = self.write(&fonts.bold, &typed, after, middle, end, TEXT);
         self.block(caret, middle - 17.0, 2.0, 34.0, ACCENT);
         if typed.is_empty() {
             self.write(

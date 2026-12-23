@@ -2,6 +2,7 @@
 
 use std::fs::OpenOptions;
 use std::io::{Read, Seek, Write};
+use std::net::IpAddr;
 use std::os::fd::AsRawFd;
 use std::thread::{self, sleep};
 use std::time::Duration;
@@ -14,6 +15,7 @@ use crate::audio::{self, Kind};
 use crate::browse::Browser;
 use crate::config::Config;
 use crate::level::Change;
+use crate::network::{self, Lock, Network, Vpn, Wifi};
 use crate::paint::Fonts;
 use crate::run::{detached, output, words};
 use crate::screen::{self, Screen};
@@ -29,9 +31,15 @@ pub enum Menu {
     Awake,
     Remind,
     Notifications,
+    Network,
+    Wifi,
+    Dns,
     Capture,
     System,
     Shell,
+    /// The password of a network, by its place among those in reach.
+    #[value(skip)]
+    Password(usize),
     /// The level of one screen, by its place in the list.
     #[value(skip)]
     Level(usize),
@@ -112,6 +120,13 @@ pub enum Action {
     Light(String, u8),
     /// A notification that waits: what clicking it does.
     Notice(u32),
+    /// A Wi-Fi network, and its password when it is new and wants one.
+    Join(Vec<u8>, Option<String>),
+    /// Whether Wi-Fi is switched on.
+    Radio(bool),
+    /// The DNS servers to use. None: those the network names.
+    Dns(Vec<IpAddr>),
+    Vpn(bool),
     Awake(Option<u32>),
     Sleepy,
     Remind(String),
@@ -194,6 +209,9 @@ impl Menu {
             Menu::Awake => "~/stay awake",
             Menu::Remind => "~/remind me",
             Menu::Notifications => "~/notifications",
+            Menu::Network => "~/network",
+            Menu::Wifi | Menu::Password(_) => "~/network/wifi",
+            Menu::Dns => "~/network/dns",
             Menu::Capture => "~/capture",
             Menu::System => "~/system",
             Menu::Shell => "~",
@@ -207,6 +225,8 @@ impl Menu {
         match self {
             Menu::Remind => "25m check build",
             Menu::Level(_) => "a percentage, such as 65",
+            Menu::Password(_) => "its password, Tab shows it",
+            Menu::Dns => "type to search, or an address such as 9.9.9.9",
             Menu::Shell => "a command, or part of one you ran before",
             Menu::Main => "type to search, ! to run a command",
             _ => "type to search",
@@ -261,6 +281,10 @@ impl Menu {
                 rows
             },
             Menu::Notifications => state.notices.iter().map(notice_row).collect(),
+            Menu::Network => network_rows(&state.network),
+            Menu::Wifi => wifi_rows(&state.network),
+            Menu::Password(_) => vec![],
+            Menu::Dns => dns_rows(&state.network),
             Menu::Capture => CAPTURES
                 .iter()
                 .map(|(label, mode)| row(label, "", Action::Capture(mode)).tags(SHOT))
@@ -360,8 +384,8 @@ fn main_rows(state: &State) -> Vec<Row> {
         open("Stay awake", awake, Menu::Awake).tags("caffeine caffeinate sleep idle inhibit"),
         open("Remind me", &waiting, Menu::Remind).tags("reminder timer alarm notify later"),
         open("Notifications", &notices, Menu::Notifications).tags("pings messages history missed"),
-        row("Network", &state.network, Action::Terminal("nmtui"))
-            .tags("wifi wi-fi internet ethernet dns vpn connection"),
+        open("Network", &network_words(&state.network), Menu::Network)
+            .tags("internet ethernet connection"),
         row("Bluetooth", &state.bluetooth, Action::Terminal("bluetui"))
             .tags("devices pair headset mouse keyboard bt"),
         row("Display", on, Action::Start(words(&["wdisplays"])))
@@ -394,7 +418,144 @@ fn main_rows(state: &State) -> Vec<Row> {
         |(screen, _): &(Screen, Option<u8>)| LEVELS.map(|level| deep(light_row(screen, level)));
     rows.extend(state.screens.iter().flat_map(light));
     rows.extend(mute_rows(state).into_iter().map(deep));
+    rows.extend(network_deep(&state.network));
     rows
+}
+
+fn network_words(network: &Network) -> String {
+    let mut words = match (&network.link, network.radio) {
+        (Some(link), _) => link.name.clone(),
+        (None, Some(_)) => "not connected".into(),
+        // No Wi-Fi card, or no answer.
+        (None, None) => return String::new(),
+    };
+    if network.vpn == Some(Vpn::On) {
+        words.push_str(", VPN on");
+    }
+    words
+}
+
+fn network_rows(network: &Network) -> Vec<Row> {
+    let mut rows = Vec::new();
+    if let Some(on) = network.radio {
+        let current = network.nearby.iter().find(|wifi| wifi.current);
+        let hint = match current {
+            Some(wifi) => format!("{} {}%", wifi.name(), wifi.strength),
+            None if on => "not connected".into(),
+            None => "off".into(),
+        };
+        rows.push(row("Wi-Fi", hint, Action::Open(Menu::Wifi)).tags("wifi wireless internet"));
+    }
+    if let Some(link) = &network.link {
+        let hint = network::resolver(&link.dns);
+        rows.push(row("DNS", hint, Action::Open(Menu::Dns)).tags("resolver nameserver"));
+    }
+    rows.extend(vpn_row(network));
+    rows.push(row("Edit connections", "nmtui", Action::Terminal("nmtui")).tags("forget password"));
+    rows
+}
+
+fn vpn_row(network: &Network) -> Option<Row> {
+    let (label, hint, action) = match network.vpn? {
+        Vpn::On => ("Turn the VPN off", "on now", Action::Vpn(false)),
+        Vpn::Off => ("Turn the VPN on", "off now", Action::Vpn(true)),
+        Vpn::New => (
+            "Set up the VPN",
+            "asks for your CyberGhost login, once",
+            Action::Shell("sudo cyberghostvpn --setup".into(), true),
+        ),
+    };
+    Some(row(label, hint, action).tags("network cyberghost tunnel privacy"))
+}
+
+fn wifi_rows(network: &Network) -> Vec<Row> {
+    let mut rows: Vec<Row> = network.nearby.iter().enumerate().map(wifi_row).collect();
+    rows.extend(radio_row(network));
+    rows
+}
+
+fn wifi_row((place, wifi): (usize, &Wifi)) -> Row {
+    let strength = wifi.strength;
+    let join = || Action::Join(wifi.ssid.clone(), None);
+    let (hint, action) = if wifi.current {
+        (format!("{strength}%"), Action::Nothing)
+    } else if wifi.saved {
+        (format!("{strength}%, saved"), join())
+    } else if wifi.lock.wants_password() {
+        let ask = Action::Open(Menu::Password(place));
+        (format!("{strength}%"), ask)
+    } else if wifi.lock == Lock::Other {
+        let hint = format!("{strength}%, a kind of login this menu can't do");
+        (hint, Action::Nothing)
+    } else {
+        (format!("{strength}%, open"), join())
+    };
+    Row {
+        tick: wifi.current,
+        ..row(&wifi.name(), hint, action).tags("wifi")
+    }
+}
+
+fn radio_row(network: &Network) -> Option<Row> {
+    let on = network.radio?;
+    let label = if on {
+        "Turn Wi-Fi off"
+    } else {
+        "Turn Wi-Fi on"
+    };
+    Some(row(label, "", Action::Radio(!on)).tags("wifi wireless flight airplane"))
+}
+
+/// Automatic, those with a name, and the person's own when they are none of these.
+fn dns_rows(network: &Network) -> Vec<Row> {
+    let Some(link) = &network.link else {
+        return vec![row("Not connected", "", Action::Nothing)];
+    };
+    let now = network::resolver(&link.dns);
+    let one = |label: &str, hint: String, servers: Vec<IpAddr>| Row {
+        tick: now == label.to_lowercase() || now == label,
+        ..row(label, hint, Action::Dns(servers)).tags("dns")
+    };
+    let hint = if link.dns.is_empty() {
+        link.servers.join(", ")
+    } else {
+        format!("from {}", link.name)
+    };
+    let mut rows = vec![one("Automatic", hint, vec![])];
+    for (name, servers) in network::RESOLVERS {
+        let hint = servers[..2].join(", ");
+        let servers = servers.iter().filter_map(|server| server.parse().ok());
+        rows.push(one(name, hint, servers.collect()));
+    }
+    if !rows.iter().any(|row| row.tick) {
+        rows.push(Row {
+            tick: true,
+            ..row(&now, "your own", Action::Nothing)
+        });
+    }
+    rows
+}
+
+/// What typing finds from the first page: the parts of Network, what can be switched, and the
+/// saved networks in reach.
+fn network_deep(network: &Network) -> Vec<Row> {
+    let mut rows = network_rows(network);
+    if network.link.is_some() {
+        let others = dns_rows(network).into_iter().filter(|row| !row.tick);
+        rows.extend(others.map(|row| Row {
+            label: format!("DNS {}", row.label),
+            ..row
+        }));
+    }
+    rows.extend(radio_row(network));
+    let saved = |(_, wifi): &(usize, &Wifi)| wifi.saved && !wifi.current;
+    let nearby = network.nearby.iter().enumerate().filter(saved);
+    rows.extend(nearby.map(wifi_row));
+    let found = |row| Row {
+        hint: "Network".into(),
+        ..deep(row)
+    };
+    rows.into_iter().map(found).collect()
 }
 
 const SHOT: &str = "screenshot picture grab";
@@ -473,6 +634,29 @@ fn act(action: Action, config: &Config) -> Result<()> {
         },
         Action::Notice(id) => {
             output("makoctl", &["invoke", "-n", &id.to_string()])?;
+        },
+        Action::Join(ssid, password) => {
+            let name = String::from_utf8_lossy(&ssid);
+            popup::during("Wi-Fi", &format!("connecting to {name}"), || {
+                Ok(match network::join(&ssid, password.as_deref()) {
+                    Ok(()) => format!("connected to {name}"),
+                    Err(error) => format!("not connected to {name}: {error:#}"),
+                })
+            })?;
+        },
+        Action::Radio(on) => {
+            network::set_radio(on)?;
+            popup::message("Wi-Fi", if on { "on" } else { "off" }, false)?;
+        },
+        Action::Dns(servers) => {
+            let name = network::set_dns(&servers)?;
+            let servers: Vec<String> = servers.iter().map(IpAddr::to_string).collect();
+            let resolver = network::resolver(&servers);
+            popup::message("DNS", &format!("{resolver}, on {name}"), false)?;
+        },
+        Action::Vpn(on) => {
+            let begun = if on { "connecting" } else { "disconnecting" };
+            popup::during("VPN", begun, || network::set_vpn(on))?;
         },
         Action::Awake(minutes) => popup::message("Stay awake", &awake::start(minutes)?, false)?,
         Action::Sleepy => {

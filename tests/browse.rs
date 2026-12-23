@@ -2,8 +2,19 @@ use chrono::Local;
 use desktop_manager::apps::App;
 use desktop_manager::browse::{Browser, Step};
 use desktop_manager::menu::{Action, Menu, Power};
+use desktop_manager::network::{tidy, Link, Lock, Network, Wifi};
 use desktop_manager::screen::Screen;
 use desktop_manager::state::State;
+
+fn wifi(name: &str, strength: u8, lock: Lock, current: bool) -> Wifi {
+    Wifi {
+        ssid: name.into(),
+        strength,
+        lock,
+        saved: current,
+        current,
+    }
+}
 
 fn browser(first: Menu) -> Browser {
     let app = |name: &str| App {
@@ -27,7 +38,19 @@ fn browser(first: Menu) -> Browser {
     ];
     let state = State {
         apps: apps.map(app).into(),
-        network: "Slow net".into(),
+        network: Network {
+            link: Some(Link {
+                name: "Slow net".into(),
+                ..Link::default()
+            }),
+            radio: Some(true),
+            nearby: tidy(vec![
+                wifi("Cafe", 40, Lock::Password, false),
+                wifi("Slow net", 70, Lock::Password, true),
+                wifi("Station", 90, Lock::Open, false),
+            ]),
+            vpn: None,
+        },
         screens,
         ..State::default()
     };
@@ -168,8 +191,8 @@ fn entries_are_found_by_other_words_and_by_several_at_once() {
             .unwrap_or_default()
     };
     for (typed, entry) in [
-        ("wifi", "Network"),
-        ("dns", "Network"),
+        ("wifi", "Wi-Fi"),
+        ("dns", "DNS"),
         ("brightness", "Light"),
         ("reboot", "Restart"),
         ("suspend", "Sleep"),
@@ -213,4 +236,93 @@ fn a_screen_is_picked_and_then_its_level_is_typed() {
     }
     menu.back();
     assert_eq!(menu.path(), "~/light");
+}
+
+#[test]
+fn a_new_network_asks_for_its_password_and_hides_it() {
+    let mut menu = browser(Menu::Network);
+    assert_eq!(chosen(&menu), "Wi-Fi");
+    menu.enter();
+    assert_eq!(
+        shown(&menu),
+        ["Slow net", "Station", "Cafe", "Turn Wi-Fi off"]
+    );
+    assert_eq!(menu.enter(), Step::Stay, "already on it");
+    menu.type_text("cafe");
+    assert_eq!(menu.enter(), Step::Stay);
+    assert_eq!(menu.path(), "~/network/wifi/Cafe");
+    menu.type_text("two word");
+    assert_eq!(menu.written(), "••••••••");
+    menu.bare();
+    assert_eq!(menu.written(), "two word");
+    let join = Action::Join("Cafe".into(), Some("two word".into()));
+    assert_eq!(menu.enter(), Step::Run(join));
+    menu.backspace();
+    assert_eq!(menu.enter(), Step::Stay, "too short to be one");
+    menu.back();
+    menu.clear();
+    menu.type_text("station");
+    let open = Action::Join("Station".into(), None);
+    assert_eq!(menu.enter(), Step::Run(open));
+}
+
+#[test]
+fn networks_found_later_leave_the_choice_where_it_is() {
+    let found = |names: &[(&str, u8)]| Network {
+        radio: Some(true),
+        nearby: tidy(
+            names
+                .iter()
+                .map(|(name, strength)| wifi(name, *strength, Lock::Password, false))
+                .collect(),
+        ),
+        ..Network::default()
+    };
+    let mut menu = browser(Menu::Main);
+    assert!(!menu.wants_look());
+    menu.type_text("wifi");
+    menu.enter();
+    assert!(menu.wants_look() && !menu.wants_look(), "asked for once");
+    assert_eq!(menu.suggestion(), "looking for networks");
+    menu.step(2);
+    assert_eq!(chosen(&menu), "Cafe");
+    menu.renew(found(&[("Cafe", 40), ("New", 80), ("Newer", 60)]));
+    assert_eq!(
+        shown(&menu),
+        ["New", "Newer", "Cafe", "Turn Wi-Fi off"],
+        "the strongest first"
+    );
+    assert_eq!(chosen(&menu), "Cafe");
+    assert_eq!(menu.suggestion(), "type to search");
+    menu.enter();
+    menu.type_text("password");
+    menu.renew(found(&[("New", 80)]));
+    let join = Action::Join("Cafe".into(), Some("password".into()));
+    assert_eq!(
+        menu.enter(),
+        Step::Run(join),
+        "still the one it was typed for"
+    );
+}
+
+#[test]
+fn dns_is_picked_by_name_or_typed() {
+    let mut menu = browser(Menu::Main);
+    menu.type_text("dns cloud");
+    assert_eq!(shown(&menu), ["DNS Cloudflare"]);
+    let mut menu = browser(Menu::Dns);
+    assert_eq!(shown(&menu), ["Automatic", "Cloudflare", "Google"]);
+    menu.type_text("goo");
+    assert_eq!(shown(&menu), ["Google"], "a name is a search");
+    menu.clear();
+    menu.type_text("9.9.9");
+    assert_eq!(menu.preview().unwrap().0, "");
+    assert_eq!(menu.enter(), Step::Stay);
+    menu.type_text(".9, 2620:fe::fe");
+    assert_eq!(
+        menu.preview(),
+        Some(("9.9.9.9, 2620:fe::fe".into(), "Slow net".into()))
+    );
+    let servers = ["9.9.9.9", "2620:fe::fe"].map(|one| one.parse().unwrap());
+    assert_eq!(menu.enter(), Step::Run(Action::Dns(servers.into())));
 }
