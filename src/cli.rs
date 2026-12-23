@@ -61,6 +61,9 @@ pub enum Command {
         /// What is heard: the one picked last, when left out
         #[arg(long)]
         sound: Option<Sound>,
+        /// The connector of the screen: the one in use, when left out
+        #[arg(long)]
+        on: Option<String>,
         /// Records this now, and stays: what the command above starts
         #[arg(long, hide = true)]
         hold: Option<String>,
@@ -113,12 +116,13 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Record {
             what: Some(what),
             sound,
+            on,
             hold,
         } => {
             let sound = sound.unwrap_or_else(|| record::sounds(what, record::last())[0]);
             let done = match hold {
                 Some(place) => record::hold(what, sound, &place, &config),
-                None => record::start(what, sound),
+                None => record::start(what, sound, on),
             };
             told("Recording", done)
         },

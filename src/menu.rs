@@ -39,9 +39,9 @@ pub enum Menu {
     Capture,
     System,
     Shell,
-    /// What is heard in a recording.
+    /// What is heard in a recording. A screen is meant by its place in the list.
     #[value(skip)]
-    Record(What),
+    Record(What, usize),
     /// The password of a network, by its place among those in reach.
     #[value(skip)]
     Password(usize),
@@ -147,7 +147,8 @@ pub enum Action {
     Remind(String),
     Cancel(String),
     Capture(&'static str),
-    Record(What, Sound),
+    /// What, what is heard, and the connector when it is a screen.
+    Record(What, Sound, Option<String>),
     EndRecording,
     Power(Power),
     /// A command, and whether it gets a terminal.
@@ -232,9 +233,9 @@ impl Menu {
             Menu::Dns => "~/network/dns",
             Menu::Ip => "~/network/ip",
             Menu::Capture => "~/capture",
-            Menu::Record(What::Area) => "~/capture/record an area",
-            Menu::Record(What::Screen) => "~/capture/record the screen",
-            Menu::Record(What::Sound) => "~/capture/record sound",
+            Menu::Record(What::Area, _) => "~/capture/record an area",
+            Menu::Record(What::Screen, _) => "~/capture/record the screen",
+            Menu::Record(What::Sound, _) => "~/capture/record sound",
             Menu::System => "~/system",
             Menu::Shell => "~",
             Menu::Confirm(Power::LogOut) => "~/system/log out?",
@@ -335,10 +336,16 @@ impl Menu {
                     shots.chain(record).collect()
                 }
             },
-            Menu::Record(what) => record::sounds(what, state.heard)
-                .into_iter()
-                .map(|sound| row(sound.label(), "", Action::Record(what, sound)))
-                .collect(),
+            Menu::Record(what, place) => {
+                let on = state.screens.get(place).map(|(on, _)| on.connector.clone());
+                let on = on.filter(|_| what == What::Screen);
+                let line = |sound: Sound| {
+                    let action = Action::Record(what, sound, on.clone());
+                    row(sound.label(), "", action)
+                };
+                let sounds = record::sounds(what, state.heard);
+                sounds.into_iter().map(line).collect()
+            },
             Menu::System => Power::ALL.iter().map(|one| power(*one, "")).collect(),
             Menu::Shell => state
                 .history
@@ -659,8 +666,23 @@ fn record_rows(state: &State, now: DateTime<Local>) -> Vec<Row> {
         let hint = record::length(since, now);
         return vec![row("Stop recording", hint, Action::EndRecording).tags(TAGS)];
     }
-    let one = |what: What| row(what.label(), "", Action::Open(Menu::Record(what))).tags(TAGS);
-    What::ALL.map(one).into()
+    let open = |label: &str, hint: &str, what, place| {
+        row(label, hint, Action::Open(Menu::Record(what, place))).tags(TAGS)
+    };
+    let mut rows = What::ALL
+        .map(|what| open(what.label(), "", what, 0))
+        .to_vec();
+    // The one in use is "the screen", and with more of them each other has its line after it.
+    let others = state.screens.iter().enumerate().skip(1);
+    let others = others.map(|(place, (screen, _))| {
+        let label = format!("Record {}", screen.label);
+        open(&label, "the other screen", What::Screen, place)
+    });
+    rows.splice(1..1, others);
+    if let (Some((screen, _)), true) = (state.screens.first(), state.screens.len() > 1) {
+        rows[0].hint = screen.label.clone();
+    }
+    rows
 }
 
 const SHOT: &str = "screenshot picture grab";
@@ -804,10 +826,10 @@ fn act(action: Action, config: &Config) -> Result<()> {
             let script = home.join(".config/sway/scripts/screenshot.sh");
             detached(&[script.to_string_lossy().into_owned(), mode.into()], None)?;
         },
-        Action::Record(what, sound) => {
+        Action::Record(what, sound, on) => {
             // As above.
             sleep(Duration::from_millis(60));
-            record::start(what, sound)?;
+            record::start(what, sound, on)?;
         },
         Action::EndRecording => record::stop()?,
         Action::Shell(command, window) => shell::run(&command, window, config)?,

@@ -60,3 +60,26 @@ pub fn all() -> Result<Vec<Screen>> {
 pub fn focused() -> Result<Screen> {
     all()?.into_iter().next().context("no screen is on")
 }
+
+/// What a click can pick: the windows that can be seen, and the screens behind them. Each is a line
+/// of slurp's, a place and a size, and a screen has its connector's name.
+pub fn places() -> Result<String> {
+    let mut sway = Connection::new().context("connecting to Sway")?;
+    let tree = sway.get_tree()?;
+    let windows = tree.iter().filter(|node| node.pid.is_some());
+    let seen = windows.filter(|node| node.visible == Some(true));
+    let outputs = sway.get_outputs()?.into_iter().filter(|one| one.active);
+    let windows = seen.map(|node| (node.rect, String::new()));
+    let places = windows.chain(outputs.map(|output| (output.rect, output.name)));
+    let line = |(place, name): (swayipc::Rect, String)| {
+        let swayipc::Rect {
+            x,
+            y,
+            width,
+            height,
+            ..
+        } = place;
+        format!("{x},{y} {width}x{height} {name}\n")
+    };
+    Ok(places.map(line).collect())
+}

@@ -3,6 +3,7 @@
 //! processes stays beside it, and copies the file once it is saved.
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread::sleep;
@@ -186,24 +187,52 @@ fn file(what: What, now: DateTime<Local>) -> Result<PathBuf> {
     Ok(folder.join(format!("{}.{kind}", now.format("%d-%m-%y_%H-%M-%S"))))
 }
 
-/// Starts to record. An area is drawn first; none drawn, nothing recorded.
-pub fn start(what: What, sound: Sound) -> Result<()> {
+/// Reads what was picked, "800x600+0+0", or with a screen's name after it.
+pub fn picked(line: &str) -> Option<(What, String)> {
+    let mut words = line.split_whitespace();
+    let area = words.next()?;
+    Some(match words.next() {
+        Some(screen) => (What::Screen, screen.into()),
+        None => (What::Area, area.into()),
+    })
+}
+
+/// Lets a person draw an area, or click a window or a screen. None when they would rather not.
+fn pick() -> Option<(What, String)> {
+    // Without them, there is still drawing.
+    let places = screen::places().unwrap_or_default();
+    let mut picker = Command::new("slurp")
+        .args(["-f", "%wx%h+%x+%y %l"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    picker.stdin.take()?.write_all(places.as_bytes()).ok()?;
+    let done = picker.wait_with_output().ok()?;
+    let line = String::from_utf8(done.stdout).ok()?;
+    picked(&line).filter(|_| done.status.success())
+}
+
+/// Starts to record. For an area, a person picks one first; none picked, nothing recorded. `on` is
+/// the connector of a screen, or else the one in use is meant.
+pub fn start(what: What, sound: Sound, on: Option<String>) -> Result<()> {
     if since().is_some() {
         bail!("it is recording already");
     }
-    let place = match what {
+    let (what, place) = match what {
         What::Area => {
-            let how = "Drag over the part to record. Esc for none.";
-            let area = popup::meanwhile(what.label(), how, || {
-                output("slurp", &["-f", "%wx%h+%x+%y"])
-            })?;
-            match area {
-                Ok(area) => area.trim().to_string(),
-                Err(_) => return popup::message("Not recording", "no part was drawn", false),
+            let how = "Drag over a part, or click a window or a screen. Esc for none.";
+            match popup::meanwhile(what.label(), how, pick)? {
+                Some(picked) => picked,
+                None => return popup::message("Not recording", "nothing was picked", false),
             }
         },
-        What::Screen => screen::focused()?.connector,
-        What::Sound => String::new(),
+        What::Screen => (
+            what,
+            on.map_or_else(|| Ok(screen::focused()?.connector), Ok::<_, anyhow::Error>)?,
+        ),
+        What::Sound => (what, String::new()),
     };
     remember(sound);
     let dm = std::env::current_exe()?.to_string_lossy().into_owned();

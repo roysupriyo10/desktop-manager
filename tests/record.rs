@@ -6,7 +6,8 @@ use desktop_manager::bar::{parts, Click, Extra};
 use desktop_manager::browse::{Browser, Step};
 use desktop_manager::clipboard::{address, kinds};
 use desktop_manager::menu::{Action, Menu};
-use desktop_manager::record::{command, length, sounds, Sound, What};
+use desktop_manager::record::{command, length, picked, sounds, Sound, What};
+use desktop_manager::screen::Screen;
 use desktop_manager::state::State;
 
 fn line(place: &[&str], sound: Sound) -> String {
@@ -78,7 +79,46 @@ fn a_recording_starts_from_capture_and_the_sound_is_asked_for() {
     menu.step(CAPTURES);
     menu.enter();
     assert_eq!(menu.path(), "~/capture/record the screen");
-    let chosen = Action::Record(What::Screen, Sound::Speakers);
+    let chosen = Action::Record(What::Screen, Sound::Speakers, None);
+    assert_eq!(menu.enter(), Step::Run(chosen));
+}
+
+#[test]
+fn an_area_a_window_and_a_screen_can_be_picked() {
+    let area = Some((What::Area, "800x600+10+20".to_string()));
+    assert_eq!(picked("800x600+10+20 \n"), area, "drawn, or a window's");
+    let screen = Some((What::Screen, "HDMI-A-1".to_string()));
+    assert_eq!(picked("2560x1440+1440+0 HDMI-A-1\n"), screen);
+    assert_eq!(picked(""), None);
+}
+
+#[test]
+fn with_two_screens_either_can_be_recorded() {
+    let screens = vec![
+        (Screen::new("HDMI-A-1", "LG HDR 4K", 1.6), None),
+        (Screen::new("eDP-1", "0x4171", 2.0), None),
+    ];
+    let state = State {
+        screens,
+        ..State::default()
+    };
+    let mut menu = browser(state);
+    menu.type_text("record");
+    let shown: Vec<_> = menu
+        .view()
+        .map(|(_, row)| (row.label.clone(), row.hint.clone()))
+        .take(3)
+        .collect();
+    let line = |label: &str, hint: &str| (label.to_string(), hint.to_string());
+    let expected = [
+        line("Record the screen", "LG HDR 4K"),
+        line("Record Laptop", "the other screen"),
+        line("Record an area", ""),
+    ];
+    assert_eq!(shown, expected);
+    menu.step(1);
+    menu.enter();
+    let chosen = Action::Record(What::Screen, Sound::Both, Some("eDP-1".into()));
     assert_eq!(menu.enter(), Step::Run(chosen));
 }
 
