@@ -9,6 +9,7 @@ pub mod cli;
 pub mod config;
 pub mod ddc;
 pub mod level;
+pub mod lock;
 pub mod menu;
 pub mod paint;
 pub mod popup;
