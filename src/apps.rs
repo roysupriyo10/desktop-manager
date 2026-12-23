@@ -15,6 +15,8 @@ pub struct App {
     pub command: Vec<String>,
     pub terminal: bool,
     pub folder: Option<String>,
+    /// Other words it is found by: its kind and its keywords.
+    pub tags: String,
 }
 
 /// The app a .desktop file describes; none when it is hidden, or not for this desktop.
@@ -48,8 +50,10 @@ pub fn parse(id: &str, text: &str, desktop: &str) -> Option<App> {
     if command.is_empty() {
         return None;
     }
+    let tags = ["GenericName", "Keywords"].map(|key| keys.get(key).copied().unwrap_or_default());
     Some(App {
         id: id.into(),
+        tags: tags.join(" ").replace(';', " "),
         name: keys.get("Name")?.to_string(),
         command,
         terminal: on("Terminal"),

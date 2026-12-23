@@ -2,6 +2,7 @@ use chrono::Local;
 use desktop_manager::apps::App;
 use desktop_manager::browse::{Browser, Step};
 use desktop_manager::menu::{Action, Menu, Power};
+use desktop_manager::screen::Screen;
 use desktop_manager::state::State;
 
 fn browser(first: Menu) -> Browser {
@@ -11,6 +12,7 @@ fn browser(first: Menu) -> Browser {
         command: vec![name.into()],
         terminal: false,
         folder: None,
+        tags: String::new(),
     };
     let apps = [
         "Google Chrome",
@@ -19,9 +21,14 @@ fn browser(first: Menu) -> Browser {
         "Qt V4L2 test Utility",
         "Translate",
     ];
+    let screens = vec![
+        (Screen::new("HDMI-A-1", "LG HDR 4K", 1.6), Some(100)),
+        (Screen::new("eDP-1", "0x4171", 2.0), Some(100)),
+    ];
     let state = State {
         apps: apps.map(app).into(),
         network: "Slow net".into(),
+        screens,
         ..State::default()
     };
     let mut browser = Browser::new(first, state, Local::now());
@@ -45,12 +52,19 @@ fn chosen(browser: &Browser) -> &str {
 #[test]
 fn it_opens_on_the_sections_and_typing_finds_apps_and_actions() {
     let mut menu = browser(Menu::Main);
-    assert_eq!(shown(&menu)[..3], ["Apps", "Sound", "Stay awake"]);
+    assert_eq!(shown(&menu)[..3], ["Apps", "Sound", "Light"]);
     assert!(!shown(&menu).contains(&"Slack"));
     menu.type_text("sl");
     assert_eq!(
         shown(&menu),
-        ["Slack", "Sleeping Dogs", "Sleep", "Translate", "Network"]
+        [
+            "Slack",
+            "Sleeping Dogs",
+            "Sleep",
+            "Stay awake",
+            "Translate",
+            "Network"
+        ]
     );
     menu.clear();
     assert_eq!(shown(&menu)[0], "Apps");
@@ -113,7 +127,7 @@ fn the_list_follows_the_choice() {
     menu.set_room(3);
     menu.step(3);
     assert_eq!(shown(&menu).len(), 3);
-    assert_eq!(chosen(&menu), "Remind me");
+    assert_eq!(chosen(&menu), "Stay awake");
     menu.step(isize::MIN);
     assert_eq!(chosen(&menu), "Apps");
     menu.turn(-1);
@@ -122,7 +136,7 @@ fn the_list_follows_the_choice() {
     menu.set_room(6);
     menu.step(isize::MIN);
     menu.half_page(1);
-    assert_eq!(chosen(&menu), "Remind me", "half of six rows down");
+    assert_eq!(chosen(&menu), "Stay awake", "half of six rows down");
 }
 
 #[test]
@@ -141,4 +155,52 @@ fn a_reminder_is_shown_as_it_is_typed() {
     menu.clear();
     menu.type_text("check build");
     assert_eq!(menu.enter(), Step::Stay, "no time, no reminder");
+}
+
+#[test]
+fn entries_are_found_by_other_words_and_by_several_at_once() {
+    let first = |typed: &str| {
+        let mut menu = browser(Menu::Main);
+        menu.type_text(typed);
+        shown(&menu)
+            .first()
+            .map(|label| label.to_string())
+            .unwrap_or_default()
+    };
+    for (typed, entry) in [
+        ("wifi", "Network"),
+        ("dns", "Network"),
+        ("brightness", "Light"),
+        ("reboot", "Restart"),
+        ("suspend", "Sleep"),
+        ("screenshot area", "Copy an area"),
+        ("screenshot save area", "Save an area"),
+        ("power off", "Shut down"),
+        ("laptop brightness 40", "Laptop 40%"),
+        ("40 lg", "LG HDR 4K 40%"),
+    ] {
+        assert_eq!(first(typed), entry, "{typed}");
+    }
+}
+
+#[test]
+fn a_persons_own_words_find_an_entry() {
+    let tags = [("Google Chrome".to_string(), "browser web".to_string())].into();
+    let mut menu = browser(Menu::Main).tagged(&tags);
+    menu.type_text("web");
+    assert_eq!(shown(&menu)[0], "Google Chrome");
+}
+
+#[test]
+fn in_the_light_menu_a_number_is_a_level_for_each_screen() {
+    let mut menu = browser(Menu::Light);
+    menu.type_text("65");
+    assert_eq!(shown(&menu), ["LG HDR 4K 65%", "Laptop 65%"]);
+    assert_eq!(
+        menu.enter(),
+        Step::Run(Action::Light("HDMI-A-1".into(), 65))
+    );
+    menu.clear();
+    menu.type_text("0");
+    assert!(!shown(&menu).contains(&"Laptop 0%"), "never black");
 }

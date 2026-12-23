@@ -1,7 +1,7 @@
 //! The screen in use. Sway is asked for it; another window manager would answer here too.
 
 use anyhow::{Context, Result};
-use swayipc::Connection;
+use swayipc::{Connection, Output};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Screen {
@@ -37,17 +37,18 @@ impl Screen {
     }
 }
 
-pub fn focused() -> Result<Screen> {
-    let outputs = Connection::new()
+/// Every screen that is on, the one in use first.
+pub fn all() -> Result<Vec<Screen>> {
+    let mut outputs = Connection::new()
         .context("connecting to Sway")?
         .get_outputs()?;
-    let output = outputs
-        .iter()
-        .find(|output| output.focused)
-        .context("no screen is focused")?;
-    Ok(Screen::new(
-        &output.name,
-        &output.model,
-        output.scale.unwrap_or(1.0),
-    ))
+    outputs.retain(|output| output.active);
+    outputs.sort_by_key(|output| !output.focused);
+    let screen =
+        |output: &Output| Screen::new(&output.name, &output.model, output.scale.unwrap_or(1.0));
+    Ok(outputs.iter().map(screen).collect())
+}
+
+pub fn focused() -> Result<Screen> {
+    all()?.into_iter().next().context("no screen is on")
 }

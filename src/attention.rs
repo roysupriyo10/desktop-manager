@@ -15,6 +15,8 @@ use zbus::blocking::{Connection as Bus, Proxy};
 use zbus::zvariant::Value;
 
 const APP: &str = "dm-attention";
+/// What follows the app's name in the notification's title.
+pub const WANTS: &str = " wants attention";
 const SERVICE: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
 
@@ -64,7 +66,7 @@ fn show(bus: &Bus, window: &Node, before: u32) -> Result<u32> {
         .replace('<', "&lt;")
         .replace('>', "&gt;");
     let hints = HashMap::from([("urgency", Value::from(2u8))]);
-    let summary = format!("{} wants attention", name_of(window));
+    let summary = format!("{}{WANTS}", name_of(window));
     let actions = vec!["default", "Go there"];
     let reply = bus.call_method(
         Some(SERVICE),

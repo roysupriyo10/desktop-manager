@@ -13,16 +13,18 @@ use crate::apps::{self, App};
 use crate::audio::{self, Kind};
 use crate::browse::Browser;
 use crate::config::Config;
+use crate::level::Change;
 use crate::paint::Fonts;
-use crate::run::{detached, words};
-use crate::state::State;
-use crate::{awake, popup, reminders, screen, shell, window};
+use crate::run::{detached, output, words};
+use crate::state::{Notice, State};
+use crate::{attention, awake, brightness, popup, reminders, screen, shell, window};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Menu {
     Main,
     Apps,
     Sound,
+    Light,
     Awake,
     Remind,
     Notifications,
@@ -64,6 +66,17 @@ impl Power {
         }
     }
 
+    fn tags(self) -> &'static str {
+        match self {
+            Power::Lock => "screen password away",
+            Power::Sleep => "suspend standby",
+            Power::Hibernate => "suspend disk",
+            Power::LogOut => "logout sign exit quit sway",
+            Power::Restart => "reboot",
+            Power::ShutDown => "shutdown power turn off halt",
+        }
+    }
+
     /// What closes open work is asked about first.
     fn closes_work(self) -> bool {
         matches!(self, Power::LogOut | Power::Restart | Power::ShutDown)
@@ -90,6 +103,11 @@ pub enum Action {
     /// A program for the terminal.
     Terminal(&'static str),
     Use(Kind, String),
+    Mute(Kind),
+    /// A screen and its new level.
+    Light(String, u8),
+    /// A notification that waits: what clicking it does.
+    Notice(u32),
     Awake(Option<u32>),
     Sleepy,
     Remind(String),
@@ -110,6 +128,8 @@ pub struct Row {
     pub tick: bool,
     /// Found by typing, and not listed before.
     pub deep: bool,
+    /// Other words it is found by.
+    pub tags: String,
 }
 
 fn row(label: &str, hint: impl Into<String>, action: Action) -> Row {
@@ -119,6 +139,16 @@ fn row(label: &str, hint: impl Into<String>, action: Action) -> Row {
         action,
         tick: false,
         deep: false,
+        tags: String::new(),
+    }
+}
+
+impl Row {
+    fn tags(self, tags: &str) -> Self {
+        Self {
+            tags: tags.into(),
+            ..self
+        }
     }
 }
 
@@ -132,7 +162,7 @@ fn power(power: Power, hint: &str) -> Row {
     } else {
         Action::Power(power)
     };
-    row(power.label(), hint, action)
+    row(power.label(), hint, action).tags(power.tags())
 }
 
 fn count(many: usize) -> String {
@@ -156,6 +186,7 @@ impl Menu {
             Menu::Main => "~",
             Menu::Apps => "~/apps",
             Menu::Sound => "~/sound",
+            Menu::Light => "~/light",
             Menu::Awake => "~/stay awake",
             Menu::Remind => "~/remind me",
             Menu::Notifications => "~/notifications",
@@ -194,8 +225,10 @@ impl Menu {
                 };
                 let mut rows = list(Kind::Speaker, "speaker", &state.speakers);
                 rows.extend(list(Kind::Mic, "mic", &state.mics));
+                rows.extend(mute_rows(state));
                 rows
             },
+            Menu::Light => light_rows(state),
             Menu::Awake => {
                 let mut rows = Vec::new();
                 if let Some(until) = &state.awake {
@@ -221,23 +254,10 @@ impl Menu {
                 }
                 rows
             },
-            Menu::Notifications => state
-                .notices
-                .iter()
-                .map(|notice| {
-                    let parts = [notice.summary.trim(), notice.body.trim()];
-                    let parts: Vec<_> = parts.into_iter().filter(|part| !part.is_empty()).collect();
-                    let app = if notice.app_name.is_empty() {
-                        "App"
-                    } else {
-                        &notice.app_name
-                    };
-                    row(app, parts.join(": "), Action::Nothing)
-                })
-                .collect(),
+            Menu::Notifications => state.notices.iter().map(notice_row).collect(),
             Menu::Capture => CAPTURES
                 .iter()
-                .map(|(label, mode)| row(label, "", Action::Capture(mode)))
+                .map(|(label, mode)| row(label, "", Action::Capture(mode)).tags(SHOT))
                 .collect(),
             Menu::System => Power::ALL.iter().map(|one| power(*one, "")).collect(),
             Menu::Shell => state
@@ -265,8 +285,32 @@ pub fn shell_row(command: &str) -> Row {
     )
 }
 
+/// Enter on one that still waits does what clicking it does.
+fn notice_row(notice: &Notice) -> Row {
+    let (summary, body) = (notice.summary.trim(), notice.body.trim());
+    // `dm watch` speaks for the window, so the window's app is the one to name.
+    let window = summary.strip_suffix(attention::WANTS);
+    let app = window.unwrap_or(&notice.app_name).trim();
+    let summary = window.map_or(summary, |_| attention::WANTS.trim());
+    let mut hint = [summary, body].map(str::to_string);
+    hint.iter_mut()
+        .for_each(|part| *part = part.replace('\n', " "));
+    let mut hint: String = hint
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(": ");
+    let action = if notice.waiting {
+        hint.insert_str(0, "waiting, ");
+        Action::Notice(notice.id)
+    } else {
+        Action::Nothing
+    };
+    row(if app.is_empty() { "App" } else { app }, hint, action)
+}
+
 fn app_row(app: &App, hint: &str) -> Row {
-    row(&app.name, hint, Action::App(app.clone()))
+    row(&app.name, hint, Action::App(app.clone())).tags(&app.tags)
 }
 
 fn main_rows(state: &State) -> Vec<Row> {
@@ -286,33 +330,32 @@ fn main_rows(state: &State) -> Vec<Row> {
         0 => String::new(),
         many => format!("{many} waiting"),
     };
+    let open = |label, hint: &str, menu| row(label, hint, Action::Open(menu));
+    let on = state.screens.first();
+    let light = on.map(|(screen, level)| match level {
+        Some(level) => format!("{} {level}%", screen.label),
+        None => screen.label.clone(),
+    });
+    let on = on.map_or("", |(screen, _)| screen.label.as_str());
+    let awake = state.awake.as_deref().unwrap_or("off");
+    let notices = count(state.notices.len());
     let mut rows = vec![
-        row("Apps", "", Action::Open(Menu::Apps)),
-        row(
-            "Sound",
-            speaker.unwrap_or_default(),
-            Action::Open(Menu::Sound),
-        ),
-        row(
-            "Stay awake",
-            state.awake.clone().unwrap_or("off".into()),
-            Action::Open(Menu::Awake),
-        ),
-        row("Remind me", waiting, Action::Open(Menu::Remind)),
-        row(
-            "Notifications",
-            count(state.notices.len()),
-            Action::Open(Menu::Notifications),
-        ),
-        row("Network", &state.network, Action::Terminal("nmtui")),
-        row("Bluetooth", &state.bluetooth, Action::Terminal("bluetui")),
-        row(
-            "Display",
-            &state.screen,
-            Action::Start(words(&["wdisplays"])),
-        ),
-        row("Capture", "", Action::Open(Menu::Capture)),
-        row("System", &state.battery, Action::Open(Menu::System)),
+        open("Apps", "", Menu::Apps).tags("programs launch start"),
+        open("Sound", &speaker.unwrap_or_default(), Menu::Sound)
+            .tags("audio volume speaker headphones mic microphone output input"),
+        open("Light", &light.unwrap_or_default(), Menu::Light)
+            .tags("brightness dim screen backlight monitor lamp"),
+        open("Stay awake", awake, Menu::Awake).tags("caffeine caffeinate sleep idle inhibit"),
+        open("Remind me", &waiting, Menu::Remind).tags("reminder timer alarm notify later"),
+        open("Notifications", &notices, Menu::Notifications).tags("pings messages history missed"),
+        row("Network", &state.network, Action::Terminal("nmtui"))
+            .tags("wifi wi-fi internet ethernet dns vpn connection"),
+        row("Bluetooth", &state.bluetooth, Action::Terminal("bluetui"))
+            .tags("devices pair headset mouse keyboard bt"),
+        row("Display", on, Action::Start(words(&["wdisplays"])))
+            .tags("monitor screen arrange resolution scale layout displays"),
+        open("Capture", "", Menu::Capture).tags("screenshot screen picture grab"),
+        open("System", &state.battery, Menu::System).tags("power session battery"),
     ];
     // "Display" opens wdisplays already, so its own entry would only be the same thing twice.
     let own = |app: &&App| {
@@ -331,9 +374,43 @@ fn main_rows(state: &State) -> Vec<Row> {
     rows.extend(
         CAPTURES
             .iter()
-            .map(|(label, mode)| deep(row(label, "Capture", Action::Capture(mode)))),
+            .map(|(label, mode)| deep(row(label, "Capture", Action::Capture(mode)).tags(SHOT))),
     );
+    rows.extend(light_rows(state).into_iter().map(deep));
+    rows.extend(mute_rows(state).into_iter().map(deep));
     rows
+}
+
+const SHOT: &str = "screenshot picture grab";
+const LEVELS: [u8; 6] = [100, 80, 60, 40, 20, 5];
+
+pub fn light_row(screen: &str, connector: &str, level: u8) -> Row {
+    let action = Action::Light(connector.into(), level);
+    row(&format!("{screen} {level}%"), "light", action).tags("brightness dim screen backlight")
+}
+
+fn light_rows(state: &State) -> Vec<Row> {
+    let rows = |(screen, now): &(screen::Screen, Option<u8>)| {
+        LEVELS.map(|level| Row {
+            tick: *now == Some(level),
+            ..light_row(&screen.label, &screen.connector, level)
+        })
+    };
+    state.screens.iter().flat_map(rows).collect()
+}
+
+fn mute_rows(state: &State) -> Vec<Row> {
+    let one = |kind, devices: &[audio::Device], what: &str| {
+        let device = devices.iter().find(|device| device.current)?;
+        let word = if device.muted { "Unmute" } else { "Mute" };
+        let label = format!("{word} the {what}");
+        Some(row(&label, &device.label, Action::Mute(kind)).tags("sound audio silence volume"))
+    };
+    let speaker = one(Kind::Speaker, &state.speakers, "sound");
+    speaker
+        .into_iter()
+        .chain(one(Kind::Mic, &state.mics, "mic"))
+        .collect()
 }
 
 /// Does what was chosen.
@@ -354,6 +431,25 @@ fn act(action: Action, config: &Config) -> Result<()> {
             let device = device.context("the device went away")?;
             let level = (!device.muted).then_some(device.level);
             popup::level(kind.word(), &device.label, level, config)?;
+        },
+        Action::Mute(kind) => {
+            let device = audio::change(kind, Change::Mute, config)?;
+            let level = (!device.muted).then_some(device.level);
+            popup::level(kind.word(), &device.label, level, config)?;
+        },
+        Action::Light(connector, level) => {
+            let screen = screen::all()?
+                .into_iter()
+                .find(|screen| screen.connector == connector);
+            let screen = screen.context("the screen went away")?;
+            if let Some((name, level)) =
+                brightness::change(Some(screen), Change::To(level), config)?
+            {
+                popup::level("Light", &name, Some(level), config)?;
+            }
+        },
+        Action::Notice(id) => {
+            output("makoctl", &["invoke", "-n", &id.to_string()])?;
         },
         Action::Awake(minutes) => popup::message("Stay awake", &awake::start(minutes)?, false)?,
         Action::Sleepy => {
@@ -416,12 +512,16 @@ pub fn open(first: Menu, config: &Config) -> Result<()> {
     let state = thread::spawn(State::read);
     let fonts = thread::spawn(Fonts::load);
     let scale = screen::focused().ok().map(|screen| screen.scale);
+    let tags = config.tags.clone();
     let ready = move || {
         let state = state
             .join()
             .map_err(|_| anyhow!("reading how things are"))?;
         let fonts = fonts.join().map_err(|_| anyhow!("reading the fonts"))??;
-        Ok((Browser::new(first, state, Local::now()), fonts))
+        Ok((
+            Browser::new(first, state, Local::now()).tagged(&tags),
+            fonts,
+        ))
     };
     let chosen = window::show(ready, scale)?;
     // Closed: the shortcut opens a new one from here on, whatever the choice still does.

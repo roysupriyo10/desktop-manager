@@ -56,7 +56,7 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Volume(args) => sound(Kind::Speaker, args.change, &config),
         Command::Mic(args) => sound(Kind::Mic, args.change, &config),
         Command::Light { change } => {
-            let Some((screen, level)) = brightness::change(change, &config)? else {
+            let Some((screen, level)) = brightness::change(None, change, &config)? else {
                 return Ok(());
             };
             popup::level("Light", &screen, Some(level), &config)

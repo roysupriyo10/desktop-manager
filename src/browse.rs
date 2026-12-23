@@ -1,9 +1,11 @@
 //! Moving about in the menu: what is typed, what it finds, and which line is chosen. Knows nothing
 //! of how it is drawn.
 
+use std::collections::HashMap;
+
 use chrono::{DateTime, Local};
 
-use crate::menu::{shell_row, Action, Menu, Row};
+use crate::menu::{light_row, shell_row, Action, Menu, Row};
 use crate::reminders;
 use crate::shell;
 use crate::state::State;
@@ -40,16 +42,20 @@ pub enum Step {
 /// How well a row fits the words: smaller is better, none when a word is missing.
 fn fit(row: &Row, words: &[String]) -> Option<u32> {
     let (label, hint) = (row.label.to_lowercase(), row.hint.to_lowercase());
+    let tags = row.tags.to_lowercase();
+    let starts = |text: &str, word: &str| {
+        text.split([' ', '-', '('])
+            .any(|part| part.starts_with(word))
+    };
     words
         .iter()
         .map(|word| {
             if label.starts_with(word.as_str()) {
                 Some(0)
-            } else if label
-                .split([' ', '-', '('])
-                .any(|part| part.starts_with(word.as_str()))
-            {
+            } else if starts(&label, word) {
                 Some(1)
+            } else if starts(&tags, word) {
+                Some(2)
             } else if label.contains(word.as_str()) {
                 Some(3)
             } else {
@@ -119,6 +125,16 @@ impl Level {
 }
 
 impl Browser {
+    /// Adds the person's own words to the entries they name.
+    pub fn tagged(mut self, tags: &HashMap<String, String>) -> Self {
+        for row in self.levels.iter_mut().flat_map(|level| &mut level.rows) {
+            if let Some(tags) = tags.get(&row.label) {
+                row.tags = format!("{} {tags}", row.tags);
+            }
+        }
+        self
+    }
+
     pub fn new(first: Menu, state: State, now: DateTime<Local>) -> Self {
         let level = Level::new(first, first.rows(&state, now));
         Self {
@@ -208,9 +224,22 @@ impl Browser {
     }
 
     fn write(&mut self, change: impl FnOnce(&mut String)) {
+        let screens = self.state.screens.clone();
         let level = self.level_mut();
         change(&mut level.typed);
         level.find();
+        // In the light menu a number is a level, for each screen.
+        if level.menu == Menu::Light {
+            level.rows.truncate(level.kept);
+            let number = level.typed.trim().trim_end_matches('%').parse::<u8>();
+            if let Some(number) = number.ok().filter(|number| (1..=100).contains(number)) {
+                let made = screens
+                    .iter()
+                    .map(|(one, _)| light_row(&one.label, &one.connector, number));
+                level.rows.extend(made);
+                level.shown = (level.kept..level.rows.len()).collect();
+            }
+        }
     }
 
     pub fn type_text(&mut self, text: &str) {

@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
@@ -13,6 +15,8 @@ pub struct Config {
     pub popup_columns: usize,
     /// What runs a program that needs a terminal: the program is added at the end.
     pub terminal: Vec<String>,
+    /// More words to find an entry of the menu by: "Google Chrome" = "browser web".
+    pub tags: HashMap<String, String>,
 }
 
 impl Default for Config {
@@ -22,6 +26,7 @@ impl Default for Config {
             light_step: 5,
             popup_columns: 38,
             terminal: vec!["foot".into()],
+            tags: HashMap::new(),
         }
     }
 }

@@ -22,6 +22,7 @@ fn state() -> State {
         command: vec![name.to_lowercase()],
         terminal: false,
         folder: None,
+        tags: String::new(),
     };
     State {
         apps: vec![app("Slack"), app("Figr")],
@@ -79,7 +80,7 @@ fn sound_lists_speakers_then_mics_and_ticks_those_in_use() {
         ("Headphones", "speaker", true),
         ("Digital Microphone", "mic", true),
     ];
-    assert_eq!(shown, expected);
+    assert_eq!(shown[..3], expected);
 }
 
 #[test]
@@ -125,6 +126,8 @@ fn waiting_reminders_and_an_active_hold_can_be_ended() {
 fn notifications_show_their_app_and_words() {
     let mut state = state();
     state.notices = vec![Notice {
+        id: 7,
+        waiting: false,
         app_name: "Slack".into(),
         summary: "New message".into(),
         body: "".into(),
@@ -134,6 +137,23 @@ fn notifications_show_their_app_and_words() {
         (rows[0].label.as_str(), rows[0].hint.as_str()),
         ("Slack", "New message")
     );
+    assert_eq!(
+        rows[0].action,
+        Action::Nothing,
+        "gone: there is nothing to click"
+    );
+    let wants = Notice {
+        id: 9,
+        waiting: true,
+        app_name: "dm-attention".into(),
+        summary: "Slack wants attention".into(),
+        body: "general".into(),
+    };
+    state.notices = vec![wants];
+    let rows = Menu::Notifications.rows(&state, Local::now());
+    assert_eq!(rows[0].label, "Slack");
+    assert_eq!(rows[0].hint, "waiting, wants attention: general");
+    assert_eq!(rows[0].action, Action::Notice(9));
 }
 
 #[test]

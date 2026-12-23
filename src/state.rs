@@ -12,12 +12,18 @@ use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 
 use crate::apps::{self, App};
 use crate::audio::{self, Device, Kind};
+use crate::awake;
 use crate::reminders::{self, Reminder};
 use crate::run::output;
-use crate::{awake, screen};
+use crate::screen::Screen;
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 pub struct Notice {
+    #[serde(default)]
+    pub id: u32,
+    /// Still on the screen, waiting.
+    #[serde(skip)]
+    pub waiting: bool,
     #[serde(default)]
     pub app_name: String,
     #[serde(default)]
@@ -36,7 +42,8 @@ pub struct State {
     pub notices: Vec<Notice>,
     pub network: String,
     pub bluetooth: String,
-    pub screen: String,
+    /// Every screen, the one in use first, and its level.
+    pub screens: Vec<(Screen, Option<u8>)>,
     pub battery: String,
     /// Commands run in the shell, the latest first.
     pub history: Vec<String>,
@@ -107,12 +114,19 @@ fn battery() -> Option<String> {
     Some(format!("battery {}%{word}", level.trim()))
 }
 
-/// What has been shown and gone, the newest first.
+/// What waits on the screen, and then what has been shown and gone, the newest first.
 fn notices() -> Result<Vec<Notice>> {
-    Ok(serde_json::from_str(&output(
-        "makoctl",
-        &["history", "-j"],
-    )?)?)
+    let read = |list: &str, waiting: bool| -> Result<Vec<Notice>> {
+        let mut notices: Vec<Notice> = serde_json::from_str(&output("makoctl", &[list, "-j"])?)?;
+        notices.retain(|notice| notice.app_name != crate::popup::APP);
+        notices
+            .iter_mut()
+            .for_each(|notice| notice.waiting = waiting);
+        Ok(notices)
+    };
+    let mut notices = read("list", true)?;
+    notices.extend(read("history", false)?);
+    Ok(notices)
 }
 
 impl State {
@@ -127,9 +141,8 @@ impl State {
             let network = scope.spawn(|| network().unwrap_or_default());
             let history = scope.spawn(crate::shell::history);
             let bluetooth = scope.spawn(|| bluetooth().unwrap_or_default());
-            let screen = screen::focused().ok();
             State {
-                screen: screen.map(|screen| screen.label).unwrap_or_default(),
+                screens: crate::brightness::all().unwrap_or_default(),
                 battery: battery().unwrap_or_default(),
                 apps: apps.join().unwrap_or_default(),
                 history: history.join().unwrap_or_default(),
