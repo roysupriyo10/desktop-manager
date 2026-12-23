@@ -1,9 +1,11 @@
+pub mod addresses;
 pub mod apps;
 pub mod attention;
 pub mod audio;
 pub mod awake;
 pub mod backdrop;
 pub mod backlight;
+pub mod bar;
 pub mod brightness;
 pub mod browse;
 pub mod bus;
@@ -24,4 +26,6 @@ pub mod run;
 pub mod screen;
 pub mod shell;
 pub mod state;
+pub mod tray;
+pub mod watcher;
 pub mod window;

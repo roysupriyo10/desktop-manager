@@ -57,6 +57,7 @@ fn tagged(first: Menu, tags: HashMap<String, String>) -> Browser {
                 wifi("Station", 90, Lock::Open, false),
             ]),
             vpn: None,
+            addresses: vec![],
         },
         screens,
         ..State::default()

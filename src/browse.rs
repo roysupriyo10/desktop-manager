@@ -8,11 +8,12 @@ use std::net::IpAddr;
 use chrono::{DateTime, Local};
 
 use crate::audio::{Device, Kind};
-use crate::menu::{shell_row, Action, Menu, Row};
+use crate::menu::{item_rows, shell_row, Action, Menu, Row};
 use crate::network::{self, Network, Wifi};
 use crate::reminders;
 use crate::shell;
-use crate::state::State;
+use crate::state::{Notice, State};
+use crate::tray::{App, Item, WHOLE};
 
 struct Level {
     menu: Menu,
@@ -25,6 +26,12 @@ struct Level {
     chosen: usize,
     /// The first of them on the screen.
     top: usize,
+    /// Nobody has asked yet what has just opened.
+    new: bool,
+    /// The item of an app's menu that opened it.
+    name: String,
+    /// The app did not say what is in it.
+    silent: bool,
 }
 
 pub struct Browser {
@@ -97,22 +104,32 @@ impl Level {
             shown: vec![],
             chosen: 0,
             top: 0,
+            new: true,
+            name: String::new(),
+            silent: false,
         };
         level.find();
         level
     }
 
-    /// Takes other rows. What is chosen stays so by its name, or else by its place; the first
-    /// place is where nobody has chosen yet.
+    /// Takes other rows. What is chosen stays so by its name and what it does, by its name, or
+    /// else by its place; the first place is where nobody has chosen yet.
     fn renew(&mut self, rows: Vec<Row>) {
         let (chosen, top) = (self.chosen, self.top);
-        let name = self.shown.get(chosen);
-        let name = name.map(|place| self.rows[*place].label.clone());
+        let before = self
+            .shown
+            .get(chosen)
+            .map(|place| self.rows[*place].clone());
         self.kept = rows.len();
         self.rows = rows;
         self.find();
-        let same = |place: &usize| Some(&self.rows[*place].label) == name.as_ref();
-        let found = self.shown.iter().position(same).filter(|_| chosen > 0);
+        let find = |same: &dyn Fn(&Row, &Row) -> bool| {
+            let before = before.as_ref().filter(|_| chosen > 0)?;
+            let mut shown = self.shown.iter();
+            shown.position(|place| same(&self.rows[*place], before))
+        };
+        let found = find(&|now, before| now.label == before.label && now.action == before.action)
+            .or_else(|| find(&|now, before| now.label == before.label));
         let last = self.shown.len().saturating_sub(1);
         (self.chosen, self.top) = (found.unwrap_or(chosen.min(last)), top);
     }
@@ -222,8 +239,48 @@ impl Browser {
                 let name = self.joining.as_ref().map(Wifi::name);
                 format!("{}/{}", menu.path(), name.unwrap_or_default())
             },
+            Menu::Of(app, _) => {
+                let app = self.state.tray.get(app).map_or("", |app| &app.name);
+                let parts = self.levels.iter().map(|level| level.name.as_str());
+                let parts = std::iter::once(app).chain(parts);
+                let parts: Vec<&str> = parts.filter(|part| !part.is_empty()).collect();
+                format!("{}/{}", menu.path(), parts.join("/"))
+            },
             _ => menu.path().into(),
         }
+    }
+
+    /// The app and the item of its menu that have just been opened, for the app to be asked.
+    pub fn wants_items(&self) -> Option<(&App, i32)> {
+        match self.level() {
+            Level {
+                menu: Menu::Of(place, item),
+                new: true,
+                ..
+            } => Some((self.state.tray.get(*place)?, *item)),
+            _ => None,
+        }
+    }
+
+    /// Takes in what the app has there. None: it did not answer.
+    pub fn fill(&mut self, items: Option<Vec<Item>>) {
+        let Menu::Of(place, _) = self.level().menu else {
+            return;
+        };
+        let app = &self.state.tray[place];
+        let rows = items.map(|items| item_rows(place, app, &items));
+        let level = self.level_mut();
+        level.new = false;
+        level.silent = rows.is_none();
+        level.renew(rows.unwrap_or_default());
+        self.scroll();
+    }
+
+    /// The notifications, once: when their list has been opened.
+    pub fn saw(&mut self) -> Option<&[Notice]> {
+        let level = self.level_mut();
+        let new = level.menu == Menu::Notifications && std::mem::take(&mut level.new);
+        new.then_some(&self.state.notices)
     }
 
     pub fn typed(&self) -> &str {
@@ -271,7 +328,7 @@ impl Browser {
     /// Takes in how the network is now. The choice stays on its line, wherever that went.
     pub fn renew(&mut self, network: Network) {
         self.state.network = network;
-        let shows = [Menu::Main, Menu::Network, Menu::Wifi, Menu::Dns];
+        let shows = [Menu::Main, Menu::Network, Menu::Wifi, Menu::Dns, Menu::Ip];
         for place in 0..self.levels.len() {
             let menu = self.levels[place].menu;
             if shows.contains(&menu) {
@@ -304,6 +361,7 @@ impl Browser {
     pub fn suggestion(&self) -> &'static str {
         match (self.level().menu, self.looking) {
             (Menu::Wifi, Some(true)) => "looking for networks",
+            _ if self.level().silent => "it does not answer",
             (menu, _) => menu.suggestion(),
         }
     }
@@ -532,7 +590,11 @@ impl Browser {
         match row.action.clone() {
             Action::Nothing => Step::Stay,
             Action::Open(menu) => {
+                let name = row.label.clone();
                 self.open(menu);
+                if matches!(menu, Menu::Of(_, item) if item != WHOLE) {
+                    self.level_mut().name = name;
+                }
                 Step::Stay
             },
             action => Step::Run(action),

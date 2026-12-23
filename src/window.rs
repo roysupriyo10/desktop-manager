@@ -53,6 +53,7 @@ use crate::browse::{Browser, Step};
 use crate::menu::Action;
 use crate::network::{self, Network};
 use crate::paint::{self, Fonts, Sheet, BACKDROP};
+use crate::state;
 
 /// What the threads beside the window bring it.
 enum News {
@@ -166,6 +167,7 @@ pub fn show(
         fonts,
         end: None,
     };
+    window.look();
     while window.end.is_none() {
         let wait = window
             .held
@@ -173,7 +175,6 @@ pub fn show(
             .map(|(_, due)| due.saturating_duration_since(Instant::now()));
         events.dispatch(wait, &mut window)?;
         window.hold();
-        window.look();
     }
     let chosen = window.end.take().flatten();
     // The last picture is off the screen before anything chosen begins.
@@ -183,8 +184,17 @@ pub fn show(
 }
 
 impl Window {
-    /// Looks for Wi-Fi networks once their list is opened. What it finds comes with the changes.
+    /// Does what a level needs that has just been opened, before it is drawn. The networks that
+    /// are looked for come with the changes; an app in the tray answers here, in a few
+    /// milliseconds.
     fn look(&mut self) {
+        if let Some((app, item)) = self.menu.wants_items() {
+            let items = app.items(item).ok();
+            self.menu.fill(items);
+        }
+        if let Some(notices) = self.menu.saw() {
+            state::saw(notices);
+        }
         if self.menu.wants_look() {
             let news = self.news.clone();
             thread::spawn(move || {
@@ -238,7 +248,7 @@ impl Window {
 
     fn follow(&mut self, step: Step) {
         match step {
-            Step::Stay => {},
+            Step::Stay => self.look(),
             Step::Close => self.end = Some(None),
             Step::Run(action) => self.end = Some(Some(action)),
         }

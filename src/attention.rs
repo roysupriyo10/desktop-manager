@@ -2,8 +2,8 @@
 //! until someone goes there. Here the mark is taken off at once and a notification stays instead:
 //! left click goes to the window, right click dismisses it.
 //!
-//! This is the one part that stays running. It sleeps until Sway or the notification daemon says
-//! something.
+//! This is the one part that stays running, and keeps the list of the tray too (`watcher`). It
+//! sleeps until Sway, the notification daemon or an app says something.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -13,6 +13,8 @@ use anyhow::{Context, Result};
 use swayipc::{Connection, Event, EventType, Node, WindowChange, WindowEvent};
 use zbus::blocking::{Connection as Bus, Proxy};
 use zbus::zvariant::Value;
+
+use crate::{tray, watcher};
 
 const APP: &str = "dm-attention";
 /// What follows the app's name in the notification's title.
@@ -111,8 +113,13 @@ fn clicks(bus: &Bus, shown: &Shown) -> Result<()> {
     Ok(())
 }
 
-/// Takes the urgent mark off a window, and shows its notification instead.
+/// Takes the urgent mark off a window, and shows its notification instead. One that was asked for
+/// from the tray a moment ago is gone to.
 fn calm(sway: &mut Connection, bus: &Bus, shown: &Shown, window: &Node) -> Result<()> {
+    if window.pid.is_some_and(tray::wanted) {
+        sway.run_command(format!("[con_id={}] focus", window.id))?;
+        return Ok(());
+    }
     sway.run_command(format!("[con_id={}] urgent disable", window.id))?;
     let before = shown
         .with(|shown| shown.get(&window.id).copied())
@@ -140,6 +147,7 @@ pub fn watch() -> Result<()> {
             std::process::exit(1);
         }
     });
+    watcher::watch()?;
     // Those that asked before the watch began.
     let tree = sway.get_tree()?;
     for window in tree.iter().filter(|node| node.urgent && node.pid.is_some()) {

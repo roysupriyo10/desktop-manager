@@ -5,12 +5,17 @@ use std::io::{Read, Seek, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 
 use anyhow::{bail, Context, Result};
 
 /// Starts a program that outlives this one, with nothing of this one's attached to it.
 pub fn detached(command: &[String], folder: Option<&str>) -> Result<()> {
+    start(command, folder).map(drop)
+}
+
+/// The same, for a process that stays long enough to hear that the program has ended.
+pub fn start(command: &[String], folder: Option<&str>) -> Result<Child> {
     let (program, args) = command.split_first().context("nothing to run")?;
     let mut child = Command::new(program);
     child
@@ -28,10 +33,7 @@ pub fn detached(command: &[String], folder: Option<&str>) -> Result<()> {
             Ok(())
         });
     }
-    child
-        .spawn()
-        .with_context(|| format!("starting {program}"))?;
-    Ok(())
+    child.spawn().with_context(|| format!("starting {program}"))
 }
 
 /// Runs a program to its end and returns what it printed.

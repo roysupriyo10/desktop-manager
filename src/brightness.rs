@@ -63,6 +63,19 @@ fn remember(screen: &Screen, level: u8) {
     }
 }
 
+/// Asks a monitor for its level, for the words that show it.
+pub fn ask(screen: &Screen) -> Result<()> {
+    let mut monitor = Monitor::on(&screen.connector)?;
+    if monitor.try_lock() {
+        let value = monitor.get(BRIGHTNESS)?;
+        remember(
+            screen,
+            percent(value.now.into(), u32::from(value.max.max(1))),
+        );
+    }
+    Ok(())
+}
+
 /// Every screen, the one in use first, with its level where that is known.
 pub fn all() -> Result<Vec<(Screen, Option<u8>)>> {
     let levels = levels();

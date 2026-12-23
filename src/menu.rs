@@ -7,6 +7,7 @@ use std::time::Duration;
 use anyhow::{anyhow, Context, Result};
 use chrono::{DateTime, Local};
 
+use crate::addresses::Address;
 use crate::apps::{self, App};
 use crate::audio::{self, Kind};
 use crate::browse::Browser;
@@ -17,6 +18,7 @@ use crate::paint::Fonts;
 use crate::run::{detached, output, words, Turn};
 use crate::screen::{self, Screen};
 use crate::state::{Notice, State};
+use crate::tray::{self, Item};
 use crate::{awake, brightness, popup, reminders, shell, window};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -28,15 +30,20 @@ pub enum Menu {
     Awake,
     Remind,
     Notifications,
+    Tray,
     Network,
     Wifi,
     Dns,
+    Ip,
     Capture,
     System,
     Shell,
     /// The password of a network, by its place among those in reach.
     #[value(skip)]
     Password(usize),
+    /// A level of the menu of an app in the tray: the app's place, and the item that opens it.
+    #[value(skip)]
+    Of(usize, i32),
     /// The level of one screen, by its place in the list.
     #[value(skip)]
     Level(usize),
@@ -119,6 +126,11 @@ pub enum Action {
     Light(String, u8),
     /// A notification that waits: what clicking it does.
     Notice(u32),
+    /// An app in the tray without a menu: what clicking it does.
+    Click(tray::App),
+    /// An item of an app's own menu, by its number and its label.
+    Choose(tray::App, i32, String),
+    Copy(IpAddr),
     /// A Wi-Fi network, and its password when it is new and wants one.
     Join(Vec<u8>, Option<String>),
     /// Whether Wi-Fi is switched on.
@@ -208,15 +220,25 @@ impl Menu {
             Menu::Awake => "~/stay awake",
             Menu::Remind => "~/remind me",
             Menu::Notifications => "~/notifications",
+            Menu::Tray | Menu::Of(..) => "~/tray",
             Menu::Network => "~/network",
             Menu::Wifi | Menu::Password(_) => "~/network/wifi",
             Menu::Dns => "~/network/dns",
+            Menu::Ip => "~/network/ip",
             Menu::Capture => "~/capture",
             Menu::System => "~/system",
             Menu::Shell => "~",
             Menu::Confirm(Power::LogOut) => "~/system/log out?",
             Menu::Confirm(Power::Restart) => "~/system/restart?",
             Menu::Confirm(_) => "~/system/shut down?",
+        }
+    }
+
+    /// The one to open instead: with one screen there is nothing to pick first.
+    fn within(self, state: &State) -> Self {
+        match self {
+            Menu::Light if state.screens.len() == 1 => Menu::Level(0),
+            menu => menu,
         }
     }
 
@@ -227,6 +249,7 @@ impl Menu {
             Menu::Sound => "type to search, or a percentage such as 40",
             Menu::Password(_) => "its password, Tab shows it",
             Menu::Dns => "type to search, or an address such as 9.9.9.9",
+            Menu::Ip => "type to search, Enter copies",
             Menu::Shell => "a command, or part of one you ran before",
             Menu::Main => "type to search, volume 40, ! to run a command",
             _ => "type to search",
@@ -282,9 +305,12 @@ impl Menu {
                 rows
             },
             Menu::Notifications => state.notices.iter().map(notice_row).collect(),
+            Menu::Tray => state.tray.iter().enumerate().map(tray_row).collect(),
             Menu::Network => network_rows(&state.network),
             Menu::Wifi => wifi_rows(&state.network),
-            Menu::Password(_) => vec![],
+            // An app is asked for its own when it opens.
+            Menu::Password(_) | Menu::Of(..) => vec![],
+            Menu::Ip => state.network.addresses.iter().map(address_row).collect(),
             Menu::Dns => dns_rows(&state.network),
             Menu::Capture => CAPTURES
                 .iter()
@@ -329,6 +355,33 @@ fn notice_row(notice: &Notice) -> Row {
     }
 }
 
+fn tray_row((place, app): (usize, &tray::App)) -> Row {
+    let action = match app.menu {
+        Some(_) => Action::Open(Menu::Of(place, tray::WHOLE)),
+        None => Action::Click(app.clone()),
+    };
+    row(&app.name, &app.note, action).tags("tray")
+}
+
+/// The lines of an app's own menu.
+pub fn item_rows(place: usize, app: &tray::App, items: &[Item]) -> Vec<Row> {
+    let line = |item: &Item| {
+        let (hint, action) = match (item.ready, item.opens, item.on) {
+            (false, ..) => ("not now", Action::Nothing),
+            (_, true, _) => ("›", Action::Open(Menu::Of(place, item.id))),
+            (.., on) => {
+                let choose = Action::Choose(app.clone(), item.id, item.label.clone());
+                (on.map_or("", |on| if on { "on" } else { "off" }), choose)
+            },
+        };
+        Row {
+            tick: item.on == Some(true),
+            ..row(&item.label, hint, action)
+        }
+    };
+    items.iter().map(line).collect()
+}
+
 fn app_row(app: &App, hint: &str) -> Row {
     row(&app.name, hint, Action::App(app.clone())).tags(&app.tags)
 }
@@ -352,18 +405,20 @@ fn main_rows(state: &State) -> Vec<Row> {
     let on = on.map_or("", |(screen, _)| screen.label.as_str());
     let awake = state.awake.as_deref().unwrap_or("off");
     let notices = count(state.notices.len());
-    // With one screen there is nothing to pick first.
-    let lights = if state.screens.len() == 1 {
-        Menu::Level(0)
-    } else {
-        Menu::Light
-    };
+    let battery = state.battery.map(|battery| {
+        let word = if battery.charging { ", charging" } else { "" };
+        format!("battery {}%{word}", battery.level)
+    });
     let mut rows = vec![
         open("Apps", "", Menu::Apps).tags("programs launch start"),
         open("Sound", &speaker.unwrap_or_default(), Menu::Sound)
             .tags("audio volume speaker headphones mic microphone output input"),
-        open("Light", &light.unwrap_or_default(), lights)
-            .tags("brightness dim screen backlight monitor lamp"),
+        open(
+            "Light",
+            &light.unwrap_or_default(),
+            Menu::Light.within(state),
+        )
+        .tags("brightness dim screen backlight monitor lamp"),
         open("Stay awake", awake, Menu::Awake).tags("caffeine caffeinate sleep idle inhibit"),
         open("Remind me", &waiting, Menu::Remind).tags("reminder timer alarm notify later"),
         open("Notifications", &notices, Menu::Notifications).tags("pings messages history missed"),
@@ -375,8 +430,15 @@ fn main_rows(state: &State) -> Vec<Row> {
             .tags("monitor screen arrange resolution scale layout displays"),
         open("Capture", "", Menu::Capture).tags("screenshot screen picture grab"),
         power(Power::Lock, ""),
-        open("System", &state.battery, Menu::System).tags("power session battery"),
+        open("System", &battery.unwrap_or_default(), Menu::System).tags("power session battery"),
     ];
+    if !state.tray.is_empty() {
+        let names: Vec<&str> = state.tray.iter().map(|app| app.name.as_str()).collect();
+        let tray = open("Tray", &names.join(", "), Menu::Tray).tags("systray icons background");
+        let network = |row: &Row| row.action == Action::Open(Menu::Network);
+        let place = rows.iter().position(network).unwrap_or(rows.len());
+        rows.insert(place, tray);
+    }
     // "Display" opens wdisplays already, so its own entry would only be the same thing twice.
     let own = |app: &&App| {
         app.command
@@ -390,6 +452,15 @@ fn main_rows(state: &State) -> Vec<Row> {
             .filter(|app| !own(app))
             .map(|app| deep(app_row(app, "app"))),
     );
+    let tray = state.tray.iter().enumerate().map(tray_row);
+    rows.extend(tray.map(|row| {
+        let hint = [row.hint.as_str(), "tray"].into_iter();
+        let hint = hint.filter(|part| !part.is_empty()).collect::<Vec<_>>();
+        deep(Row {
+            hint: hint.join(", "),
+            ..row
+        })
+    }));
     let others = Power::ALL.into_iter().filter(|one| *one != Power::Lock);
     rows.extend(others.map(|one| deep(power(one, "System"))));
     rows.extend(
@@ -405,7 +476,8 @@ fn main_rows(state: &State) -> Vec<Row> {
     rows
 }
 
-fn network_words(network: &Network) -> String {
+/// The connection in use, and the VPN while it is on.
+pub fn network_words(network: &Network) -> String {
     let link = match (&network.link, network.radio) {
         (Some(link), _) => &link.name,
         (None, Some(_)) => "not connected",
@@ -435,6 +507,10 @@ fn network_rows(network: &Network) -> Vec<Row> {
         rows.push(row("DNS", hint, Action::Open(Menu::Dns)).tags("resolver nameserver"));
     }
     rows.extend(vpn_row(network));
+    if let Some(first) = network.addresses.first() {
+        let hint = first.ip.to_string();
+        rows.push(row("IP addresses", hint, Action::Open(Menu::Ip)).tags("copy interfaces"));
+    }
     rows.push(row("Edit connections", "nmtui", Action::Terminal("nmtui")).tags("forget password"));
     rows
 }
@@ -486,6 +562,12 @@ fn radio_row(network: &Network) -> Option<Row> {
     Some(row(label, "", Action::Radio(!on)).tags("wifi wireless flight airplane"))
 }
 
+/// Enter copies it.
+fn address_row(address: &Address) -> Row {
+    let copy = Action::Copy(address.ip);
+    row(&address.interface, address.ip.to_string(), copy).tags("ip address copy")
+}
+
 /// Automatic, those with a name, and the person's own when they are none of these.
 fn dns_rows(network: &Network) -> Vec<Row> {
     let Some(link) = &network.link else {
@@ -527,6 +609,11 @@ fn network_deep(network: &Network) -> Vec<Row> {
             ..row
         }));
     }
+    let far = network.addresses.iter().filter(|address| !address.near);
+    rows.extend(far.map(address_row).map(|row| Row {
+        label: format!("IP {}", row.label),
+        ..row
+    }));
     rows.extend(radio_row(network));
     let saved = |(_, wifi): &(usize, &Wifi)| wifi.saved && !wifi.current;
     let nearby = network.nearby.iter().enumerate().filter(saved);
@@ -623,6 +710,14 @@ fn act(action: Action, config: &Config) -> Result<()> {
         Action::Notice(id) => {
             output("makoctl", &["invoke", "-n", &id.to_string()])?;
         },
+        Action::Click(app) => {
+            app.click()?;
+        },
+        Action::Choose(app, id, label) => app.choose(id, &label)?,
+        Action::Copy(ip) => {
+            detached(&words(&["wl-copy", "--", &ip.to_string()]), None)?;
+            popup::message("Copied", &ip.to_string(), false)?;
+        },
         Action::Join(ssid, password) => {
             let name = String::from_utf8_lossy(&ssid);
             popup::during("Wi-Fi", &format!("connecting to {name}"), || {
@@ -686,7 +781,16 @@ fn only_one() -> Result<Option<Turn>> {
     Ok(turn)
 }
 
-pub fn open(first: Menu, config: &Config) -> Result<()> {
+/// A click on an app in the bar: what its icon would do, or else its menu.
+pub fn click(address: &str, config: &Config) -> Result<()> {
+    if tray::find(address)?.click()? {
+        return Ok(());
+    }
+    open(Menu::Tray, Some(address), config)
+}
+
+/// Opens at `first`, or at the menu of the app in the tray with that address.
+pub fn open(first: Menu, app: Option<&str>, config: &Config) -> Result<()> {
     let Some(lock) = only_one()? else {
         return Ok(());
     };
@@ -695,10 +799,16 @@ pub fn open(first: Menu, config: &Config) -> Result<()> {
     let fonts = thread::spawn(Fonts::load);
     let scale = screen::focused().ok().map(|screen| screen.scale);
     let tags = config.tags.clone();
+    let app = app.map(str::to_owned);
     let ready = move || {
         let state = state
             .join()
             .map_err(|_| anyhow!("reading how things are"))?;
+        let its = |one: &tray::App| Some(one.address()) == app;
+        let first = match state.tray.iter().position(its) {
+            Some(place) => Menu::Of(place, tray::WHOLE),
+            None => first.within(&state),
+        };
         let fonts = fonts.join().map_err(|_| anyhow!("reading the fonts"))??;
         Ok((Browser::new(first, state, Local::now(), tags), fonts))
     };

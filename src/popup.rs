@@ -8,7 +8,8 @@ use zbus::zvariant::Value;
 use crate::config::Config;
 
 pub const APP: &str = "dm";
-const DESKTOP: &str = "Desktop";
+/// Whose the ordinary ones are.
+pub const DESKTOP: &str = "Desktop";
 
 /// "Vol: Headphones" on the left and "40%" on the right, `columns` wide in a monospace font.
 pub fn line(word: &str, name: &str, level: Option<u8>, columns: usize) -> String {

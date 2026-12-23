@@ -6,7 +6,7 @@ use crate::audio::Kind;
 use crate::config::Config;
 use crate::level::Change;
 use crate::menu::{self, Menu};
-use crate::{brightness, dark, lock, lockscreen, popup, reminders};
+use crate::{bar, brightness, dark, lock, lockscreen, popup, reminders};
 use chrono::Local;
 
 /// Volume, brightness and the rest of the desktop, from one command.
@@ -32,7 +32,15 @@ pub enum Command {
     Menu {
         #[arg(default_value = "main")]
         first: Menu,
+        /// At the menu of this app in the tray: what a right click in the bar starts
+        #[arg(long, hide = true)]
+        app: Option<String>,
     },
+    /// The line of Sway's bar, for its status_command. A click opens that part of the menu
+    Bar,
+    /// A click on this app in the tray: what a click in the bar starts
+    #[command(hide = true)]
+    Click { app: String },
     /// Lock the screen, and return once it is covered
     Lock {
         /// Stays while it is locked: what the command above starts
@@ -61,6 +69,14 @@ pub struct LevelArgs {
     pub change: Change,
 }
 
+/// Shows what went wrong: nobody reads what these print.
+fn told(title: &str, done: Result<()>) -> Result<()> {
+    if let Err(error) = &done {
+        popup::message(title, &format!("{error:#}"), false)?;
+    }
+    done
+}
+
 pub fn run(cli: Cli) -> Result<()> {
     let config = Config::load()?;
     match cli.command {
@@ -72,13 +88,9 @@ pub fn run(cli: Cli) -> Result<()> {
             };
             popup::level("Light", &screen, Some(level), &config)
         },
-        Command::Menu { first } => {
-            let done = menu::open(first, &config);
-            if let Err(error) = &done {
-                popup::message("Menu", &format!("{error:#}"), false)?;
-            }
-            done
-        },
+        Command::Menu { first, app } => told("Menu", menu::open(first, app.as_deref(), &config)),
+        Command::Click { app } => told("Tray", menu::click(&app, &config)),
+        Command::Bar => bar::feed(),
         Command::Lock { hold: true, .. } => lock::hold(),
         Command::Lock { screen: true, .. } => lockscreen::show(),
         Command::Lock { .. } => lock::lock(),

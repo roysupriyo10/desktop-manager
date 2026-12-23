@@ -15,6 +15,7 @@ use zbus::message::Type;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 use zbus::MatchRule;
 
+use crate::addresses::{self, Address};
 use crate::bus::{self, property, Objects, Properties};
 use crate::run::{output, Turn};
 
@@ -150,6 +151,8 @@ pub struct Network {
     pub radio: Option<bool>,
     pub nearby: Vec<Wifi>,
     pub vpn: Option<Vpn>,
+    /// This machine's own, on every interface.
+    pub addresses: Vec<Address>,
 }
 
 /// One line for each network with a name: the one in use, those saved, and then the strongest.
@@ -292,6 +295,7 @@ impl Manager {
             radio,
             nearby: card.map(|card| self.nearby(card)).unwrap_or_default(),
             vpn: vpn(),
+            addresses: addresses::list().unwrap_or_default(),
         }
     }
 }
@@ -305,14 +309,16 @@ fn dns(settings: &Settings) -> Vec<String> {
         .collect()
 }
 
-pub fn now() -> Result<Network> {
-    let network = Manager::connect(Duration::from_millis(400)).map(|manager| manager.network());
-    network.or_else(|error| match vpn() {
-        None => Err(error),
-        vpn => Ok(Network {
-            vpn,
-            ..Network::default()
-        }),
+fn read() -> Result<Network> {
+    Manager::connect(Duration::from_millis(400)).map(|manager| manager.network())
+}
+
+/// How the network is. Without NetworkManager, what is known all the same.
+pub fn now() -> Network {
+    read().unwrap_or_else(|_| Network {
+        vpn: vpn(),
+        addresses: addresses::list().unwrap_or_default(),
+        ..Network::default()
     })
 }
 
@@ -341,7 +347,7 @@ pub fn watch(mut last: Network, heard: impl Fn(Network) -> bool) -> Result<()> {
     let (tell, told) = mpsc::channel();
     thread::spawn(move || signals.map_while(|_| tell.send(()).ok()).for_each(drop));
     loop {
-        let network = now()?;
+        let network = read()?;
         if network != last {
             last = network.clone();
             if !heard(network) {

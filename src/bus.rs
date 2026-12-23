@@ -17,6 +17,23 @@ pub fn system(patience: Duration) -> Result<Connection> {
     Ok(Builder::system()?.method_timeout(patience).build()?)
 }
 
+/// The same to the person's own programs.
+pub fn session(patience: Duration) -> Result<Connection> {
+    Ok(Builder::session()?.method_timeout(patience).build()?)
+}
+
+/// All that one object says of itself.
+pub fn properties(
+    bus: &Connection,
+    service: &str,
+    path: &str,
+    interface: &str,
+) -> Result<Properties> {
+    let asked = Some("org.freedesktop.DBus.Properties");
+    let reply = bus.call_method(Some(service), path, asked, "GetAll", &interface)?;
+    Ok(reply.body().deserialize()?)
+}
+
 impl Objects {
     /// Asks for all of it at once, at the path the service keeps its list on.
     pub fn read(bus: &Connection, service: &str, path: &str) -> Result<Self> {
