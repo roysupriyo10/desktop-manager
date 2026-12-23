@@ -105,21 +105,25 @@ pub fn find(commands: &[&str], typed: &str) -> Option<Vec<usize>> {
 
 /// What runs a command: in a terminal that stays open afterwards, or with no window. It goes into
 /// the history either way, and aliases work as they do in a terminal.
+///
+/// The command comes in a variable, gone before it runs: as an argument it would be one of
+/// `.zshrc`'s too, and of all that it sources.
 pub fn line(command: &str, window: bool, shell: &str, terminal: &[String]) -> Vec<String> {
     let zsh = shell.ends_with("/zsh");
     let keep = if zsh {
-        "print -rs -- \"$1\"; fc -AI; "
+        "print -rs -- \"$DM_COMMAND\"; fc -AI; "
     } else {
         ""
     };
     let stay = if window { "; exec \"$0\" -i" } else { "" };
-    let script = format!("{keep}eval \"$1\"{stay}");
+    let script = format!("{keep}eval \"unset DM_COMMAND\n$DM_COMMAND\"{stay}");
     let mut words = if window {
         terminal.to_vec()
     } else {
         Vec::new()
     };
-    words.extend([shell, "-ic", &script, shell, command].map(String::from));
+    let command = format!("DM_COMMAND={command}");
+    words.extend(["env", &command, shell, "-ic", &script, shell].map(String::from));
     words
 }
 

@@ -69,7 +69,10 @@ fn what_is_typed_runs_as_it_is_and_the_history_is_below() {
     let mut menu = shell();
     menu.type_text("git p");
     assert_eq!(shown(&menu)[0], "git p");
-    assert_eq!(menu.enter(), Step::Run(Action::Shell("git p".into(), true)));
+    assert_eq!(
+        menu.enter(),
+        Step::Run(Action::Shell("git p".into(), false))
+    );
     if !fzf() {
         return;
     }
@@ -98,12 +101,22 @@ fn what_is_typed_runs_as_it_is_and_the_history_is_below() {
 fn a_command_keeps_its_quotes_and_the_terminal_stays_open() {
     let terminal = vec!["foot".to_string()];
     let words = line("echo \"it's\" $HOME", true, "/bin/zsh", &terminal);
-    assert_eq!(words[..3], ["foot", "/bin/zsh", "-ic"]);
-    assert!(words[3].ends_with("exec \"$0\" -i"));
-    assert_eq!(words[4..], ["/bin/zsh", "echo \"it's\" $HOME"]);
+    let command = "DM_COMMAND=echo \"it's\" $HOME";
+    assert_eq!(words[..5], ["foot", "env", command, "/bin/zsh", "-ic"]);
+    assert!(words[5].ends_with("exec \"$0\" -i"));
+    assert_eq!(words[6..], ["/bin/zsh"], "no arguments for .zshrc to see");
     let quiet = line("true", false, "/bin/bash", &terminal);
-    assert_eq!(
-        quiet,
-        ["/bin/bash", "-ic", "eval \"$1\"", "/bin/bash", "true"]
-    );
+    assert_eq!(quiet[..4], ["env", "DM_COMMAND=true", "/bin/bash", "-ic"]);
+    assert!(!quiet[4].contains("exec"));
+}
+
+#[test]
+fn a_command_runs_as_if_it_had_been_typed() {
+    let typed = "for word in \"it's\" two; do\nprintf '%s,' \"$word\"\ndone; printf '%s' \"$#${DM_COMMAND-gone}\"";
+    let words = line(typed, false, "/bin/bash", &[]);
+    let output = std::process::Command::new(&words[0])
+        .args(&words[1..])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "it's,two,0gone");
 }

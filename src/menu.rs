@@ -364,11 +364,12 @@ impl Menu {
     }
 }
 
+/// Enter runs it with no window, and Shift+Enter in a terminal.
 pub fn shell_row(command: &str) -> Row {
     row(
         &command.replace('\n', " ↳ "),
         "",
-        Action::Shell(command.into(), true),
+        Action::Shell(command.into(), false),
     )
 }
 

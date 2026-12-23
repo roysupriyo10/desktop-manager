@@ -261,7 +261,7 @@ impl Window {
             (Keysym::Escape, _)
             | (Keysym::c | Keysym::e | Keysym::h | Keysym::bracketleft, true) => menu.back(),
             (Keysym::Return | Keysym::KP_Enter, _) if self.modifiers.shift => match menu.enter() {
-                Step::Run(Action::Shell(command, _)) => Step::Run(Action::Shell(command, false)),
+                Step::Run(Action::Shell(command, _)) => Step::Run(Action::Shell(command, true)),
                 step => step,
             },
             (Keysym::Return | Keysym::KP_Enter, _) | (Keysym::y | Keysym::l | Keysym::m, true) => {
