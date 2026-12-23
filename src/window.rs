@@ -204,17 +204,26 @@ impl Window {
 
     fn key(&mut self, event: &KeyEvent) {
         let menu = &mut self.menu;
+        // The keys of nvim's completion menu and of its fzf pickers.
         let step = match (event.keysym, self.modifiers.ctrl) {
-            (Keysym::Escape, _) | (Keysym::c | Keysym::bracketleft, true) => menu.back(),
-            (Keysym::Return | Keysym::KP_Enter, _) | (Keysym::m, true) => menu.enter(),
+            (Keysym::Escape, _)
+            | (Keysym::c | Keysym::e | Keysym::h | Keysym::bracketleft, true) => menu.back(),
+            (Keysym::Return | Keysym::KP_Enter, _) if self.modifiers.shift => match menu.enter() {
+                Step::Run(Action::Shell(command, _)) => Step::Run(Action::Shell(command, false)),
+                step => step,
+            },
+            (Keysym::Return | Keysym::KP_Enter, _) | (Keysym::y | Keysym::l | Keysym::m, true) => {
+                menu.enter()
+            },
             (key, ctrl) => {
                 match (key, ctrl) {
-                    (Keysym::Down, _) | (Keysym::n | Keysym::j, true) => menu.turn(1),
-                    (Keysym::Up, _) | (Keysym::p | Keysym::k, true) => menu.turn(-1),
-                    (Keysym::ISO_Left_Tab, _) => menu.turn(-1),
-                    (Keysym::Tab, _) => menu.turn(1),
-                    (Keysym::Page_Down, _) | (Keysym::d, true) => menu.page(1),
-                    (Keysym::Page_Up, _) => menu.page(-1),
+                    (Keysym::Tab, _) if menu.in_shell() => menu.take(),
+                    (Keysym::Down | Keysym::Tab, _) | (Keysym::j | Keysym::n, true) => menu.turn(1),
+                    (Keysym::Up | Keysym::ISO_Left_Tab, _) | (Keysym::k | Keysym::p, true) => {
+                        menu.turn(-1)
+                    },
+                    (Keysym::Page_Down, _) | (Keysym::f | Keysym::d, true) => menu.half_page(1),
+                    (Keysym::Page_Up, _) | (Keysym::b, true) => menu.half_page(-1),
                     (Keysym::Home, _) => menu.step(isize::MIN),
                     (Keysym::End, _) => menu.step(isize::MAX),
                     (Keysym::u, true) => menu.clear(),

@@ -38,6 +38,8 @@ pub struct State {
     pub bluetooth: String,
     pub screen: String,
     pub battery: String,
+    /// Commands run in the shell, the latest first.
+    pub history: Vec<String>,
 }
 
 fn system() -> Result<Connection> {
@@ -123,12 +125,14 @@ impl State {
             let reminders = scope.spawn(|| reminders::list().unwrap_or_default());
             let notices = scope.spawn(|| notices().unwrap_or_default());
             let network = scope.spawn(|| network().unwrap_or_default());
+            let history = scope.spawn(crate::shell::history);
             let bluetooth = scope.spawn(|| bluetooth().unwrap_or_default());
             let screen = screen::focused().ok();
             State {
                 screen: screen.map(|screen| screen.label).unwrap_or_default(),
                 battery: battery().unwrap_or_default(),
                 apps: apps.join().unwrap_or_default(),
+                history: history.join().unwrap_or_default(),
                 speakers: speakers.join().unwrap_or_default(),
                 mics: mics.join().unwrap_or_default(),
                 awake: awake.join().unwrap_or_default(),

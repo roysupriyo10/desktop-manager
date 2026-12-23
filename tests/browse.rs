@@ -119,6 +119,10 @@ fn the_list_follows_the_choice() {
     menu.turn(-1);
     assert_eq!(chosen(&menu), "System", "past the first comes the last");
     assert!(menu.point(0) && !menu.point(7));
+    menu.set_room(6);
+    menu.step(isize::MIN);
+    menu.half_page(1);
+    assert_eq!(chosen(&menu), "Remind me", "half of six rows down");
 }
 
 #[test]

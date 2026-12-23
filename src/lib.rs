@@ -15,5 +15,6 @@ pub mod popup;
 pub mod reminders;
 pub mod run;
 pub mod screen;
+pub mod shell;
 pub mod state;
 pub mod window;

@@ -16,7 +16,7 @@ use crate::config::Config;
 use crate::paint::Fonts;
 use crate::run::{detached, words};
 use crate::state::State;
-use crate::{awake, popup, reminders, screen, window};
+use crate::{awake, popup, reminders, screen, shell, window};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Menu {
@@ -28,6 +28,7 @@ pub enum Menu {
     Notifications,
     Capture,
     System,
+    Shell,
     #[value(skip)]
     Confirm(Power),
 }
@@ -95,6 +96,8 @@ pub enum Action {
     Cancel(String),
     Capture(&'static str),
     Power(Power),
+    /// A command, and whether it gets a terminal.
+    Shell(String, bool),
     Nothing,
 }
 
@@ -158,6 +161,7 @@ impl Menu {
             Menu::Notifications => "~/notifications",
             Menu::Capture => "~/capture",
             Menu::System => "~/system",
+            Menu::Shell => "~",
             Menu::Confirm(Power::LogOut) => "~/system/log out?",
             Menu::Confirm(Power::Restart) => "~/system/restart?",
             Menu::Confirm(_) => "~/system/shut down?",
@@ -167,6 +171,8 @@ impl Menu {
     pub fn suggestion(self) -> &'static str {
         match self {
             Menu::Remind => "25m check build",
+            Menu::Shell => "a command, or part of one you ran before",
+            Menu::Main => "type to search, ! to run a command",
             _ => "type to search",
         }
     }
@@ -234,6 +240,11 @@ impl Menu {
                 .map(|(label, mode)| row(label, "", Action::Capture(mode)))
                 .collect(),
             Menu::System => Power::ALL.iter().map(|one| power(*one, "")).collect(),
+            Menu::Shell => state
+                .history
+                .iter()
+                .map(|command| shell_row(command))
+                .collect(),
             Menu::Confirm(power) => vec![
                 row("No, go back", "", Action::Open(Menu::System)),
                 row(
@@ -244,6 +255,14 @@ impl Menu {
             ],
         }
     }
+}
+
+pub fn shell_row(command: &str) -> Row {
+    row(
+        &command.replace('\n', " ↳ "),
+        "",
+        Action::Shell(command.into(), true),
+    )
 }
 
 fn app_row(app: &App, hint: &str) -> Row {
@@ -357,6 +376,7 @@ fn act(action: Action, config: &Config) -> Result<()> {
             let script = home.join(".config/sway/scripts/screenshot.sh");
             detached(&[script.to_string_lossy().into_owned(), mode.into()], None)?;
         },
+        Action::Shell(command, window) => shell::run(&command, window, config)?,
         Action::Power(power) => detached(&words(power.command()), None)?,
     }
     Ok(())

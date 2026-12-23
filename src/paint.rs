@@ -26,6 +26,7 @@ const TEXT: Colour = [0.8, 0.8, 0.8];
 const ROWS: Colour = [0.72, 0.72, 0.72];
 const DIM: Colour = [0.52, 0.52, 0.52];
 const ACCENT: Colour = [0.18, 0.62, 0.957];
+const SHELL: Colour = [0.98, 0.741, 0.184];
 
 /// What lies behind the sheet: #111111, see-through. One pixel, stretched over the screen.
 pub const BACKDROP: [u8; 4] = {
@@ -164,7 +165,12 @@ impl Sheet<'_> {
         let end = self.width as f32 / self.scale;
         let middle = ROW / 2.0;
         let after = self.write(&fonts.bold, menu.path(), LABEL, middle, end, ACCENT);
-        let after = self.write(&fonts.bold, " $ ", after, middle, end, ACCENT);
+        let (sign, colour) = if menu.in_shell() {
+            (" ! ", SHELL)
+        } else {
+            (" $ ", ACCENT)
+        };
+        let after = self.write(&fonts.bold, sign, after, middle, end, colour);
         let typed = menu.typed();
         let caret = self.write(&fonts.bold, typed, after, middle, end, TEXT);
         self.block(caret, middle - 17.0, 2.0, 34.0, ACCENT);

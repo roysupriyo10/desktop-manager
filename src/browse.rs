@@ -3,13 +3,16 @@
 
 use chrono::{DateTime, Local};
 
-use crate::menu::{Action, Menu, Row};
+use crate::menu::{shell_row, Action, Menu, Row};
 use crate::reminders;
+use crate::shell;
 use crate::state::State;
 
 struct Level {
     menu: Menu,
     rows: Vec<Row>,
+    /// How many of the rows are the menu's own, before the one made of what is typed.
+    kept: usize,
     typed: String,
     /// The rows shown, in order, and the chosen one's place among them.
     shown: Vec<usize>,
@@ -60,6 +63,7 @@ impl Level {
     fn new(menu: Menu, rows: Vec<Row>) -> Self {
         let mut level = Self {
             menu,
+            kept: rows.len(),
             rows,
             typed: String::new(),
             shown: vec![],
@@ -71,6 +75,11 @@ impl Level {
     }
 
     fn find(&mut self) {
+        (self.chosen, self.top) = (0, 0);
+        if self.menu == Menu::Shell && !self.typed.trim().is_empty() {
+            self.find_command();
+            return;
+        }
         let words: Vec<String> = self
             .typed
             .split_whitespace()
@@ -90,7 +99,22 @@ impl Level {
             found.sort();
             found.into_iter().map(|(_, place)| place).collect()
         };
-        (self.chosen, self.top) = (0, 0);
+    }
+
+    /// What is typed comes first, to run as it is, and then what fits it in the history.
+    fn find_command(&mut self) {
+        let command = |row: &Row| match &row.action {
+            Action::Shell(command, _) => command.clone(),
+            _ => String::new(),
+        };
+        self.rows.truncate(self.kept);
+        let commands: Vec<String> = self.rows.iter().map(command).collect();
+        let commands: Vec<&str> = commands.iter().map(String::as_str).collect();
+        let typed = self.typed.trim();
+        let mut found = shell::find(&commands, typed).unwrap_or_default();
+        found.retain(|place| commands[*place] != typed);
+        self.shown = std::iter::once(self.kept).chain(found).collect();
+        self.rows.push(shell_row(typed));
     }
 }
 
@@ -125,6 +149,24 @@ impl Browser {
 
     pub fn typed(&self) -> &str {
         &self.level().typed
+    }
+
+    /// Whether what is typed is a command.
+    pub fn in_shell(&self) -> bool {
+        self.level().menu == Menu::Shell
+    }
+
+    /// Puts the chosen command in the prompt, to change it before it runs.
+    pub fn take(&mut self) {
+        let level = self.level();
+        let chosen = level
+            .shown
+            .get(level.chosen)
+            .map(|place| &level.rows[*place].action);
+        if let Some(Action::Shell(command, _)) = chosen {
+            let command = command.replace('\n', "; ");
+            self.write(|typed| *typed = command);
+        }
     }
 
     /// What an empty prompt says.
@@ -172,6 +214,13 @@ impl Browser {
     }
 
     pub fn type_text(&mut self, text: &str) {
+        // "!" first thing is no search: what follows is a command.
+        if let (Menu::Main, "", Some(command)) =
+            (self.level().menu, self.typed(), text.strip_prefix('!'))
+        {
+            self.open(Menu::Shell);
+            return self.type_text(command);
+        }
         self.write(|typed| typed.extend(text.chars().filter(|letter| !letter.is_control())));
     }
 
@@ -217,8 +266,8 @@ impl Browser {
         }
     }
 
-    pub fn page(&mut self, by: isize) {
-        self.step(by * self.room.min(1 << 20) as isize);
+    pub fn half_page(&mut self, by: isize) {
+        self.step(by * (self.room.min(1 << 20) / 2).max(1) as isize);
     }
 
     /// Chooses a row by its place on the screen. True when that changed something.
