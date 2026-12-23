@@ -5,16 +5,18 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
-use zbus::blocking::{Connection, Proxy};
+use zbus::blocking::{Connection, MessageIterator, Proxy};
+use zbus::message::Type;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+use zbus::MatchRule;
 
 use crate::bus::{self, property, Objects, Properties};
-use crate::run::output;
+use crate::run::{output, Turn};
 
 const SERVICE: &str = "org.freedesktop.NetworkManager";
 const ROOT: &str = "/org/freedesktop/NetworkManager";
@@ -25,6 +27,8 @@ const ACTIVE: &str = "org.freedesktop.NetworkManager.Connection.Active";
 const SAVED: &str = "org.freedesktop.NetworkManager.Settings.Connection";
 /// The path that stands for none.
 const NONE: &str = "/";
+/// What turning the VPN on or off takes its turn at.
+const VPN: &str = "vpn";
 
 /// The DNS servers to pick from, by name.
 pub const RESOLVERS: [(&str, [&str; 4]); 2] = [
@@ -65,24 +69,16 @@ impl Lock {
     /// Reads what an access point says of itself: its flags, and those of WPA and RSN together.
     pub fn read(flags: u32, keys: u32) -> Self {
         const PRIVACY: u32 = 0x1;
-        const PSK: u32 = 0x100;
-        const LOGIN: u32 = 0x200 | 0x2000;
-        const SAE: u32 = 0x400;
-        const OWE: u32 = 0x800;
-        let has = |bits: u32| keys & bits != 0;
-        if has(PSK) {
-            Lock::Password
-        } else if has(SAE) {
-            Lock::Wpa3
-        } else if has(LOGIN) {
-            Lock::Other
-        } else if has(OWE) {
-            Lock::Owe
-        } else if flags & PRIVACY != 0 {
-            Lock::Other
-        } else {
-            Lock::Open
-        }
+        // The first that fits: one network can offer several.
+        const KEYS: [(u32, Lock); 4] = [
+            (0x100, Lock::Password),
+            (0x400, Lock::Wpa3),
+            (0x200 | 0x2000, Lock::Other),
+            (0x800, Lock::Owe),
+        ];
+        let old = [Lock::Open, Lock::Other][(flags & PRIVACY) as usize];
+        let offered = KEYS.iter().find(|(bits, _)| keys & bits != 0);
+        offered.map_or(old, |(_, lock)| *lock)
     }
 
     pub fn wants_password(self) -> bool {
@@ -142,7 +138,9 @@ pub enum Vpn {
     /// Its account has to be entered once.
     New,
     Off,
+    TurningOn,
     On,
+    TurningOff,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -318,26 +316,48 @@ pub fn now() -> Result<Network> {
     })
 }
 
-/// Has the card look around, and tells `heard` what there is after each look, until it returns
-/// false. The card looks again by itself, seldom while it is connected.
-pub fn look(heard: impl Fn(Network) -> bool) -> Result<()> {
+/// Has the card look around, and returns once it has.
+pub fn look() -> Result<()> {
     let manager = Manager::connect(Duration::from_secs(5))?;
     let card = manager.card().context("no Wi-Fi card")?;
     let card = manager.proxy(card, WIRELESS)?;
     let mut looks = card.receive_property_changed::<i64>("LastScan");
-    // The first is the last look there was, which the menu has already.
+    // The first is the last look there was.
     looks.next();
     // Refused when it has only just looked.
-    let asked = card.call::<_, _, ()>("RequestScan", &(HashMap::<&str, Value>::new(),));
-    if asked.is_err() && !heard(now()?) {
-        return Ok(());
-    }
-    for _ in looks {
-        if !heard(now()?) {
-            break;
-        }
-    }
+    card.call::<_, _, ()>("RequestScan", &(HashMap::<&str, Value>::new(),))?;
+    looks.next();
     Ok(())
+}
+
+/// Tells `heard` how the network is each time that is no longer `last`, until it returns false.
+pub fn watch(mut last: Network, heard: impl Fn(Network) -> bool) -> Result<()> {
+    let bus = bus::system(Duration::from_secs(5))?;
+    let rule = MatchRule::builder()
+        .msg_type(Type::Signal)
+        .sender(SERVICE)?
+        .build();
+    let signals = MessageIterator::for_match_rule(rule, &bus, None)?;
+    let (tell, told) = mpsc::channel();
+    thread::spawn(move || signals.map_while(|_| tell.send(()).ok()).for_each(drop));
+    loop {
+        let network = now()?;
+        if network != last {
+            last = network.clone();
+            if !heard(network) {
+                return Ok(());
+            }
+        }
+        // The turning of the VPN is no news of NetworkManager's, so that is looked at.
+        let turning = matches!(last.vpn, Some(Vpn::TurningOn | Vpn::TurningOff));
+        let patience = Duration::from_millis(if turning { 300 } else { 60_000 });
+        if told.recv_timeout(patience) == Err(RecvTimeoutError::Disconnected) {
+            return Ok(());
+        }
+        // Changes come in bursts, which are read once.
+        thread::sleep(Duration::from_millis(80));
+        told.try_iter().for_each(drop);
+    }
 }
 
 const WRONG: &str = "wrong password";
@@ -512,31 +532,41 @@ fn home() -> Result<PathBuf> {
     dirs::home_dir().context("no home folder")
 }
 
+fn vpn_is_up() -> bool {
+    Path::new("/sys/class/net/cyberghost").exists()
+}
+
 /// How the VPN is, on a machine that has CyberGhost's program.
 fn vpn() -> Option<Vpn> {
     if !Path::new("/usr/bin/cyberghostvpn").exists() {
         return None;
     }
-    Some(if Path::new("/sys/class/net/cyberghost").exists() {
-        Vpn::On
-    } else if home().ok()?.join(".cyberghost/config.ini").exists() {
-        Vpn::Off
-    } else {
-        Vpn::New
+    let account = home().is_ok_and(|home| home.join(".cyberghost/config.ini").exists());
+    Some(match (Turn::taken(VPN).as_deref(), vpn_is_up(), account) {
+        (Some("on"), ..) => Vpn::TurningOn,
+        (Some(_), ..) => Vpn::TurningOff,
+        (None, true, _) => Vpn::On,
+        (None, false, true) => Vpn::Off,
+        (None, false, false) => Vpn::New,
     })
 }
 
-/// Turns the VPN on or off, and returns what became of it.
+/// Turns the VPN on or off, after any turning that is under way, and returns what became of it.
 pub fn set_vpn(on: bool) -> Result<String> {
+    let word = if on { "on" } else { "off" };
+    let turn = Turn::wait(VPN, word)?;
     let command = home()?.join(".local/bin/vpn");
     let command = command.to_string_lossy();
-    let said = output(&command, &[if on { "on" } else { "off" }])?;
-    if on != (vpn() == Some(Vpn::On)) {
-        let last = said.lines().rfind(|line| !line.trim().is_empty());
-        bail!("{}", last.unwrap_or("nothing happened").trim());
+    let said = output(&command, &[word])?;
+    // Before the next in line changes it again.
+    let up = vpn_is_up();
+    drop(turn);
+    match (on, up) {
+        (true, true) => Ok(output(&command, &["status"])?.trim().into()),
+        (false, false) => Ok("off".into()),
+        _ => {
+            let last = said.lines().rfind(|line| !line.trim().is_empty());
+            bail!("{}", last.unwrap_or("nothing happened").trim())
+        },
     }
-    if !on {
-        return Ok("off".into());
-    }
-    Ok(output(&command, &["status"])?.trim().into())
 }

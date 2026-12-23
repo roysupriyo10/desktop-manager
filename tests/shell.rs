@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use chrono::Local;
 use desktop_manager::browse::{Browser, Step};
 use desktop_manager::menu::{Action, Menu};
@@ -29,6 +31,7 @@ fn shell() -> Browser {
             ..State::default()
         },
         Local::now(),
+        HashMap::new(),
     );
     menu.set_room(8);
     menu.type_text("!");

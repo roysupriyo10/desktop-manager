@@ -29,11 +29,14 @@ struct Level {
 pub struct Browser {
     state: State,
     now: DateTime<Local>,
+    tags: HashMap<String, String>,
     levels: Vec<Level>,
     /// How many rows the screen has room for.
     room: usize,
     /// Whether a password is shown as it is.
     bare: bool,
+    /// The network whose password is being typed.
+    joining: Option<Wifi>,
     /// Whether the networks in reach are being looked for.
     looking: Option<bool>,
 }
@@ -87,6 +90,21 @@ impl Level {
         level
     }
 
+    /// Takes other rows. What is chosen stays so by its name, or else by its place; the first
+    /// place is where nobody has chosen yet.
+    fn renew(&mut self, rows: Vec<Row>) {
+        let (chosen, top) = (self.chosen, self.top);
+        let name = self.shown.get(chosen);
+        let name = name.map(|place| self.rows[*place].label.clone());
+        self.kept = rows.len();
+        self.rows = rows;
+        self.find();
+        let same = |place: &usize| Some(&self.rows[*place].label) == name.as_ref();
+        let found = self.shown.iter().position(same).filter(|_| chosen > 0);
+        let last = self.shown.len().saturating_sub(1);
+        (self.chosen, self.top) = (found.unwrap_or(chosen.min(last)), top);
+    }
+
     fn find(&mut self) {
         (self.chosen, self.top) = (0, 0);
         if self.menu == Menu::Shell && !self.typed.trim().is_empty() {
@@ -132,26 +150,35 @@ impl Level {
 }
 
 impl Browser {
-    /// Adds the person's own words to the entries they name.
-    pub fn tagged(mut self, tags: &HashMap<String, String>) -> Self {
-        for row in self.levels.iter_mut().flat_map(|level| &mut level.rows) {
-            if let Some(tags) = tags.get(&row.label) {
+    /// `tags` are the person's own words, by the entry they name.
+    pub fn new(
+        first: Menu,
+        state: State,
+        now: DateTime<Local>,
+        tags: HashMap<String, String>,
+    ) -> Self {
+        let mut browser = Self {
+            state,
+            now,
+            tags,
+            levels: vec![],
+            room: usize::MAX,
+            bare: false,
+            joining: None,
+            looking: None,
+        };
+        browser.levels.push(Level::new(first, browser.rows(first)));
+        browser
+    }
+
+    fn rows(&self, menu: Menu) -> Vec<Row> {
+        let mut rows = menu.rows(&self.state, self.now);
+        for row in &mut rows {
+            if let Some(tags) = self.tags.get(&row.label) {
                 row.tags = format!("{} {tags}", row.tags);
             }
         }
-        self
-    }
-
-    pub fn new(first: Menu, state: State, now: DateTime<Local>) -> Self {
-        let level = Level::new(first, first.rows(&state, now));
-        Self {
-            state,
-            now,
-            levels: vec![level],
-            room: usize::MAX,
-            bare: false,
-            looking: None,
-        }
+        rows
     }
 
     fn level(&self) -> &Level {
@@ -179,10 +206,9 @@ impl Browser {
                     .map_or("", |(screen, _)| &screen.label);
                 format!("{}/{screen}", menu.path())
             },
-            Menu::Password(place) => {
-                let wifi = self.state.network.nearby.get(place);
-                let name = wifi.map(Wifi::name).unwrap_or_default();
-                format!("{}/{name}", menu.path())
+            Menu::Password(_) => {
+                let name = self.joining.as_ref().map(Wifi::name);
+                format!("{}/{}", menu.path(), name.unwrap_or_default())
             },
             _ => menu.path().into(),
         }
@@ -220,28 +246,25 @@ impl Browser {
         new
     }
 
+    /// How the network is, as far as is shown.
+    pub fn network(&self) -> &Network {
+        &self.state.network
+    }
+
+    /// The networks in reach have been looked for.
+    pub fn looked(&mut self) {
+        self.looking = Some(false);
+    }
+
     /// Takes in how the network is now. The choice stays on its line, wherever that went.
     pub fn renew(&mut self, network: Network) {
-        self.looking = Some(false);
-        // A password is being typed for a network by its place in the list.
-        if self.in_password() {
-            return;
-        }
         self.state.network = network;
-        for level in &mut self.levels {
-            if !matches!(level.menu, Menu::Network | Menu::Wifi) {
-                continue;
-            }
-            let chosen = level.shown.get(level.chosen);
-            let chosen = chosen.map(|place| level.rows[*place].label.clone());
-            let (line, top) = (level.chosen, level.top);
-            level.rows = level.menu.rows(&self.state, self.now);
-            level.kept = level.rows.len();
-            level.find();
-            let same = |place: &usize| Some(&level.rows[*place].label) == chosen.as_ref();
-            // The first line is where nobody has chosen yet.
-            if let Some(place) = level.shown.iter().position(same).filter(|_| line > 0) {
-                (level.chosen, level.top) = (place, top);
+        let shows = [Menu::Main, Menu::Network, Menu::Wifi, Menu::Dns];
+        for place in 0..self.levels.len() {
+            let menu = self.levels[place].menu;
+            if shows.contains(&menu) {
+                let rows = self.rows(menu);
+                self.levels[place].renew(rows);
             }
         }
         self.scroll();
@@ -300,8 +323,8 @@ impl Browser {
                         }),
                 )
             },
-            Menu::Password(place) => {
-                let wifi = self.state.network.nearby.get(place)?;
+            Menu::Password(_) => {
+                let wifi = self.joining.as_ref()?;
                 let password = level.typed.clone();
                 Some(wifi.lock.fits(&password).then(|| {
                     let action = Action::Join(wifi.ssid.clone(), Some(password));
@@ -474,8 +497,11 @@ impl Browser {
             self.levels.truncate(place + 1);
             return;
         }
-        let level = Level::new(menu, menu.rows(&self.state, self.now));
-        self.bare = false;
+        if let Menu::Password(place) = menu {
+            self.joining = self.state.network.nearby.get(place).cloned();
+            self.bare = false;
+        }
+        let level = Level::new(menu, self.rows(menu));
         self.levels.push(level);
         self.scroll();
     }

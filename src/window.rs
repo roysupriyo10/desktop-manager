@@ -54,9 +54,14 @@ use crate::menu::Action;
 use crate::network::{self, Network};
 use crate::paint::{self, Fonts, Sheet, BACKDROP};
 
+/// What the threads beside the window bring it.
+enum News {
+    Network(Network),
+    Looked,
+}
+
 struct Window {
-    /// Brings the networks in reach, from the thread that looks for them.
-    news: Sender<Network>,
+    news: Sender<News>,
     registry: RegistryState,
     outputs: OutputState,
     seats: SeatState,
@@ -127,12 +132,16 @@ pub fn show(
     events
         .handle()
         .insert_source(heard, |event, (), window: &mut Window| {
-            if let Event::Msg(network) = event {
-                window.menu.renew(network);
-                window.draw();
+            match event {
+                Event::Msg(News::Network(network)) => window.menu.renew(network),
+                Event::Msg(News::Looked) => window.menu.looked(),
+                Event::Closed => return,
             }
+            window.draw();
         })
         .map_err(|error| anyhow::anyhow!("listening to the network: {error}"))?;
+    let (changes, shown) = (news.clone(), menu.network().clone());
+    thread::spawn(move || network::watch(shown, |now| changes.send(News::Network(now)).is_ok()));
     let mut window = Window {
         news,
         registry: RegistryState::new(&globals),
@@ -174,15 +183,13 @@ pub fn show(
 }
 
 impl Window {
-    /// Looks for Wi-Fi networks for as long as the menu is open, once their list has been.
+    /// Looks for Wi-Fi networks once their list is opened. What it finds comes with the changes.
     fn look(&mut self) {
         if self.menu.wants_look() {
             let news = self.news.clone();
             thread::spawn(move || {
-                let heard = |network| news.send(network).is_ok();
-                if network::look(heard).is_err() {
-                    network::now().map(heard).ok();
-                }
+                let _ = network::look();
+                let _ = news.send(News::Looked);
             });
         }
     }

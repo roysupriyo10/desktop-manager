@@ -1,9 +1,6 @@
 //! The menu: what each level lists, and what a choice does.
 
-use std::fs::OpenOptions;
-use std::io::{Read, Seek, Write};
 use std::net::IpAddr;
-use std::os::fd::AsRawFd;
 use std::thread::{self, sleep};
 use std::time::Duration;
 
@@ -17,7 +14,7 @@ use crate::config::Config;
 use crate::level::Change;
 use crate::network::{self, Lock, Network, Vpn, Wifi};
 use crate::paint::Fonts;
-use crate::run::{detached, output, words};
+use crate::run::{detached, output, words, Turn};
 use crate::screen::{self, Screen};
 use crate::state::{Notice, State};
 use crate::{attention, awake, brightness, popup, reminders, shell, window};
@@ -423,16 +420,17 @@ fn main_rows(state: &State) -> Vec<Row> {
 }
 
 fn network_words(network: &Network) -> String {
-    let mut words = match (&network.link, network.radio) {
-        (Some(link), _) => link.name.clone(),
-        (None, Some(_)) => "not connected".into(),
+    let link = match (&network.link, network.radio) {
+        (Some(link), _) => &link.name,
+        (None, Some(_)) => "not connected",
         // No Wi-Fi card, or no answer.
         (None, None) => return String::new(),
     };
-    if network.vpn == Some(Vpn::On) {
-        words.push_str(", VPN on");
+    match network.vpn {
+        Some(Vpn::On) => format!("{link}, VPN on"),
+        Some(Vpn::TurningOn) => format!("{link}, VPN connecting"),
+        _ => link.into(),
     }
-    words
 }
 
 fn network_rows(network: &Network) -> Vec<Row> {
@@ -456,14 +454,15 @@ fn network_rows(network: &Network) -> Vec<Row> {
 }
 
 fn vpn_row(network: &Network) -> Option<Row> {
-    let (label, hint, action) = match network.vpn? {
-        Vpn::On => ("Turn the VPN off", "on now", Action::Vpn(false)),
-        Vpn::Off => ("Turn the VPN on", "off now", Action::Vpn(true)),
-        Vpn::New => (
-            "Set up the VPN",
-            "asks for your CyberGhost login, once",
-            Action::Shell("sudo cyberghostvpn --setup".into(), true),
-        ),
+    let on = ("Turn the VPN on", Action::Vpn(true));
+    let off = ("Turn the VPN off", Action::Vpn(false));
+    let setup = Action::Shell("sudo cyberghostvpn --setup".into(), true);
+    let ((label, action), hint) = match network.vpn? {
+        Vpn::New => (("Set up the VPN", setup), "asks for your CyberGhost login"),
+        Vpn::Off => (on, "off now"),
+        Vpn::TurningOff => (on, "turning off"),
+        Vpn::TurningOn => (off, "connecting"),
+        Vpn::On => (off, "on now"),
     };
     Some(row(label, hint, action).tags("network cyberghost tunnel privacy"))
 }
@@ -475,21 +474,16 @@ fn wifi_rows(network: &Network) -> Vec<Row> {
 }
 
 fn wifi_row((place, wifi): (usize, &Wifi)) -> Row {
-    let strength = wifi.strength;
-    let join = || Action::Join(wifi.ssid.clone(), None);
-    let (hint, action) = if wifi.current {
-        (format!("{strength}%"), Action::Nothing)
-    } else if wifi.saved {
-        (format!("{strength}%, saved"), join())
-    } else if wifi.lock.wants_password() {
-        let ask = Action::Open(Menu::Password(place));
-        (format!("{strength}%"), ask)
-    } else if wifi.lock == Lock::Other {
-        let hint = format!("{strength}%, a kind of login this menu can't do");
-        (hint, Action::Nothing)
-    } else {
-        (format!("{strength}%, open"), join())
+    let join = Action::Join(wifi.ssid.clone(), None);
+    let ask = Action::Open(Menu::Password(place));
+    let (more, action) = match (wifi.current, wifi.saved, wifi.lock) {
+        (true, ..) => ("", Action::Nothing),
+        (_, true, _) => (", saved", join),
+        (.., Lock::Password | Lock::Wpa3) => ("", ask),
+        (.., Lock::Open | Lock::Owe) => (", open", join),
+        (.., Lock::Other) => (", a kind of login this menu can't do", Action::Nothing),
     };
+    let hint = format!("{}%{more}", wifi.strength);
     Row {
         tick: wifi.current,
         ..row(&wifi.name(), hint, action).tags("wifi")
@@ -551,11 +545,7 @@ fn network_deep(network: &Network) -> Vec<Row> {
     let saved = |(_, wifi): &(usize, &Wifi)| wifi.saved && !wifi.current;
     let nearby = network.nearby.iter().enumerate().filter(saved);
     rows.extend(nearby.map(wifi_row));
-    let found = |row| Row {
-        hint: "Network".into(),
-        ..deep(row)
-    };
-    rows.into_iter().map(found).collect()
+    rows.into_iter().map(deep).collect()
 }
 
 const SHOT: &str = "screenshot picture grab";
@@ -686,29 +676,16 @@ fn act(action: Action, config: &Config) -> Result<()> {
 }
 
 /// Only one menu at a time: the shortcut closes the one that is open.
-fn only_one() -> Result<Option<std::fs::File>> {
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR").context("no runtime folder")?;
-    let path = std::path::Path::new(&runtime).join("dm-menu.lock");
-    let mut file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)?;
-    // SAFETY: the file is open for the whole call, and flock takes no pointers.
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-        file.set_len(0)?;
-        file.rewind()?;
-        write!(file, "{}", std::process::id())?;
-        return Ok(Some(file));
+fn only_one() -> Result<Option<Turn>> {
+    let turn = Turn::take("menu", &std::process::id().to_string())?;
+    if turn.is_none() {
+        let menu = Turn::taken("menu").and_then(|menu| menu.parse::<i32>().ok());
+        if let Some(menu) = menu {
+            // SAFETY: a plain signal, to the menu that has the turn.
+            unsafe { libc::kill(menu, libc::SIGTERM) };
+        }
     }
-    let mut menu = String::new();
-    file.read_to_string(&mut menu)?;
-    if let Ok(menu) = menu.trim().parse::<i32>() {
-        // SAFETY: a plain signal, to the menu that holds the lock.
-        unsafe { libc::kill(menu, libc::SIGTERM) };
-    }
-    Ok(None)
+    Ok(turn)
 }
 
 pub fn open(first: Menu, config: &Config) -> Result<()> {
@@ -725,10 +702,7 @@ pub fn open(first: Menu, config: &Config) -> Result<()> {
             .join()
             .map_err(|_| anyhow!("reading how things are"))?;
         let fonts = fonts.join().map_err(|_| anyhow!("reading the fonts"))??;
-        Ok((
-            Browser::new(first, state, Local::now()).tagged(&tags),
-            fonts,
-        ))
+        Ok((Browser::new(first, state, Local::now(), tags), fonts))
     };
     let chosen = window::show(ready, scale)?;
     // Closed: the shortcut opens a new one from here on, whatever the choice still does.

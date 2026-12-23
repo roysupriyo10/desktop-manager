@@ -1,8 +1,10 @@
+use std::collections::HashMap;
+
 use chrono::Local;
 use desktop_manager::apps::App;
 use desktop_manager::browse::{Browser, Step};
 use desktop_manager::menu::{Action, Menu, Power};
-use desktop_manager::network::{tidy, Link, Lock, Network, Wifi};
+use desktop_manager::network::{tidy, Link, Lock, Network, Vpn, Wifi};
 use desktop_manager::screen::Screen;
 use desktop_manager::state::State;
 
@@ -17,6 +19,10 @@ fn wifi(name: &str, strength: u8, lock: Lock, current: bool) -> Wifi {
 }
 
 fn browser(first: Menu) -> Browser {
+    tagged(first, HashMap::new())
+}
+
+fn tagged(first: Menu, tags: HashMap<String, String>) -> Browser {
     let app = |name: &str| App {
         id: format!("{name}.desktop"),
         name: name.into(),
@@ -54,7 +60,7 @@ fn browser(first: Menu) -> Browser {
         screens,
         ..State::default()
     };
-    let mut browser = Browser::new(first, state, Local::now());
+    let mut browser = Browser::new(first, state, Local::now(), tags);
     browser.set_room(8);
     browser
 }
@@ -86,7 +92,8 @@ fn it_opens_on_the_sections_and_typing_finds_apps_and_actions() {
             "Sleep",
             "Stay awake",
             "Translate",
-            "Network"
+            "Network",
+            "Wi-Fi"
         ]
     );
     menu.clear();
@@ -209,7 +216,7 @@ fn entries_are_found_by_other_words_and_by_several_at_once() {
 #[test]
 fn a_persons_own_words_find_an_entry() {
     let tags = [("Google Chrome".to_string(), "browser web".to_string())].into();
-    let mut menu = browser(Menu::Main).tagged(&tags);
+    let mut menu = tagged(Menu::Main, tags);
     menu.type_text("web");
     assert_eq!(shown(&menu)[0], "Google Chrome");
 }
@@ -293,6 +300,7 @@ fn networks_found_later_leave_the_choice_where_it_is() {
         "the strongest first"
     );
     assert_eq!(chosen(&menu), "Cafe");
+    menu.looked();
     assert_eq!(menu.suggestion(), "type to search");
     menu.enter();
     menu.type_text("password");
@@ -325,4 +333,30 @@ fn dns_is_picked_by_name_or_typed() {
     );
     let servers = ["9.9.9.9", "2620:fe::fe"].map(|one| one.parse().unwrap());
     assert_eq!(menu.enter(), Step::Run(Action::Dns(servers.into())));
+}
+
+#[test]
+fn the_vpn_can_be_turned_off_from_the_moment_it_is_turned_on() {
+    let network = |vpn| Network {
+        vpn: Some(vpn),
+        ..browser(Menu::Main).network().clone()
+    };
+    let mut menu = browser(Menu::Main);
+    menu.renew(network(Vpn::Off));
+    menu.type_text("vpn");
+    assert_eq!(menu.enter(), Step::Run(Action::Vpn(true)));
+    for (vpn, label, hint, on) in [
+        (Vpn::TurningOn, "Turn the VPN off", "connecting", false),
+        (Vpn::On, "Turn the VPN off", "on now", false),
+        (Vpn::TurningOff, "Turn the VPN on", "turning off", true),
+        (Vpn::Off, "Turn the VPN on", "off now", true),
+    ] {
+        // The menu is open all the while.
+        menu.renew(network(vpn));
+        let (_, first) = menu.view().next().expect("the VPN");
+        assert_eq!((first.label.as_str(), first.hint.as_str()), (label, hint));
+        assert_eq!(menu.enter(), Step::Run(Action::Vpn(on)));
+    }
+    menu.renew(network(Vpn::New));
+    assert_eq!(shown(&menu)[0], "Set up the VPN");
 }
