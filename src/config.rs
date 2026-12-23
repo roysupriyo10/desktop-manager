@@ -1,0 +1,39 @@
+use anyhow::{Context, Result};
+use serde::Deserialize;
+
+/// `~/.config/desktop-manager/config.toml`. Every key is optional.
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    /// How far one press of a volume key goes, in percent.
+    pub volume_step: u8,
+    /// How far one press of a brightness key goes, in percent.
+    pub light_step: u8,
+    /// How many characters fit in a pop-up. The width is set in mako's config.
+    pub popup_columns: usize,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            volume_step: 5,
+            light_step: 5,
+            popup_columns: 50,
+        }
+    }
+}
+
+impl Config {
+    pub fn load() -> Result<Self> {
+        let Some(path) =
+            dirs::config_dir().map(|dir| dir.join("desktop-manager").join("config.toml"))
+        else {
+            return Ok(Self::default());
+        };
+        match std::fs::read_to_string(&path) {
+            Ok(text) => toml::from_str(&text).with_context(|| format!("in {}", path.display())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error).with_context(|| format!("reading {}", path.display())),
+        }
+    }
+}
