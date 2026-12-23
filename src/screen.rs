@@ -3,16 +3,17 @@
 use anyhow::{Context, Result};
 use swayipc::Connection;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Screen {
     /// The connector, such as `HDMI-A-1`.
     pub connector: String,
     /// What a person calls it, such as "LG HDR 4K".
     pub label: String,
+    pub scale: f64,
 }
 
 impl Screen {
-    pub fn new(connector: &str, model: &str) -> Self {
+    pub fn new(connector: &str, model: &str, scale: f64) -> Self {
         let label = if Self::built_in(connector) {
             "Laptop"
         } else {
@@ -21,6 +22,7 @@ impl Screen {
         Self {
             connector: connector.into(),
             label: label.into(),
+            scale,
         }
     }
 
@@ -43,5 +45,9 @@ pub fn focused() -> Result<Screen> {
         .iter()
         .find(|output| output.focused)
         .context("no screen is focused")?;
-    Ok(Screen::new(&output.name, &output.model))
+    Ok(Screen::new(
+        &output.name,
+        &output.model,
+        output.scale.unwrap_or(1.0),
+    ))
 }

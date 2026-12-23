@@ -1,0 +1,281 @@
+//! Moving about in the menu: what is typed, what it finds, and which line is chosen. Knows nothing
+//! of how it is drawn.
+
+use chrono::{DateTime, Local};
+
+use crate::menu::{Action, Menu, Row};
+use crate::reminders;
+use crate::state::State;
+
+struct Level {
+    menu: Menu,
+    rows: Vec<Row>,
+    typed: String,
+    /// The rows shown, in order, and the chosen one's place among them.
+    shown: Vec<usize>,
+    chosen: usize,
+    /// The first of them on the screen.
+    top: usize,
+}
+
+pub struct Browser {
+    state: State,
+    now: DateTime<Local>,
+    levels: Vec<Level>,
+    /// How many rows the screen has room for.
+    room: usize,
+}
+
+/// What a key or a click leads to.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Step {
+    Stay,
+    Close,
+    Run(Action),
+}
+
+/// How well a row fits the words: smaller is better, none when a word is missing.
+fn fit(row: &Row, words: &[String]) -> Option<u32> {
+    let (label, hint) = (row.label.to_lowercase(), row.hint.to_lowercase());
+    words
+        .iter()
+        .map(|word| {
+            if label.starts_with(word.as_str()) {
+                Some(0)
+            } else if label
+                .split([' ', '-', '('])
+                .any(|part| part.starts_with(word.as_str()))
+            {
+                Some(1)
+            } else if label.contains(word.as_str()) {
+                Some(3)
+            } else {
+                hint.contains(word.as_str()).then_some(6)
+            }
+        })
+        .sum()
+}
+
+impl Level {
+    fn new(menu: Menu, rows: Vec<Row>) -> Self {
+        let mut level = Self {
+            menu,
+            rows,
+            typed: String::new(),
+            shown: vec![],
+            chosen: 0,
+            top: 0,
+        };
+        level.find();
+        level
+    }
+
+    fn find(&mut self) {
+        let words: Vec<String> = self
+            .typed
+            .split_whitespace()
+            .map(str::to_lowercase)
+            .collect();
+        self.shown = if words.is_empty() {
+            (0..self.rows.len())
+                .filter(|place| !self.rows[*place].deep)
+                .collect()
+        } else {
+            let mut found: Vec<(u32, usize)> = self
+                .rows
+                .iter()
+                .enumerate()
+                .filter_map(|(place, row)| Some((fit(row, &words)?, place)))
+                .collect();
+            found.sort();
+            found.into_iter().map(|(_, place)| place).collect()
+        };
+        (self.chosen, self.top) = (0, 0);
+    }
+}
+
+impl Browser {
+    pub fn new(first: Menu, state: State, now: DateTime<Local>) -> Self {
+        let level = Level::new(first, first.rows(&state, now));
+        Self {
+            state,
+            now,
+            levels: vec![level],
+            room: usize::MAX,
+        }
+    }
+
+    fn level(&self) -> &Level {
+        self.levels.last().expect("there is always a level")
+    }
+
+    fn level_mut(&mut self) -> &mut Level {
+        self.levels.last_mut().expect("there is always a level")
+    }
+
+    pub fn set_room(&mut self, room: usize) {
+        self.room = room.max(1);
+        self.scroll();
+    }
+
+    /// Where we are, such as "~/sound".
+    pub fn path(&self) -> &'static str {
+        self.level().menu.path()
+    }
+
+    pub fn typed(&self) -> &str {
+        &self.level().typed
+    }
+
+    /// What an empty prompt says.
+    pub fn suggestion(&self) -> &'static str {
+        self.level().menu.suggestion()
+    }
+
+    /// What typing a reminder would make, in place of the rows.
+    pub fn preview(&self) -> Option<(String, String)> {
+        let level = self.level();
+        (level.menu == Menu::Remind && !level.typed.is_empty()).then(|| {
+            match reminders::parse(&level.typed, self.now) {
+                Ok((due, words)) => (words, reminders::wait(due, self.now)),
+                Err(_) => ("25m check build, or 15:30 call home".into(), String::new()),
+            }
+        })
+    }
+
+    /// The rows on the screen, and which of them is chosen.
+    pub fn view(&self) -> impl Iterator<Item = (bool, &Row)> {
+        let level = self.level();
+        let hidden = self.preview().is_some();
+        level
+            .shown
+            .iter()
+            .enumerate()
+            .skip(level.top)
+            .take(if hidden { 0 } else { self.room })
+            .map(move |(place, row)| (place == level.chosen, &level.rows[*row]))
+    }
+
+    fn scroll(&mut self) {
+        let room = self.room;
+        let level = self.level_mut();
+        level.top = level.top.min(level.chosen);
+        if level.chosen >= level.top.saturating_add(room) {
+            level.top = level.chosen + 1 - room;
+        }
+    }
+
+    fn write(&mut self, change: impl FnOnce(&mut String)) {
+        let level = self.level_mut();
+        change(&mut level.typed);
+        level.find();
+    }
+
+    pub fn type_text(&mut self, text: &str) {
+        self.write(|typed| typed.extend(text.chars().filter(|letter| !letter.is_control())));
+    }
+
+    pub fn delete_word(&mut self) {
+        self.write(|typed| {
+            let kept = typed.trim_end().rfind(' ').map_or(0, |place| place + 1);
+            typed.truncate(kept);
+        });
+    }
+
+    pub fn clear(&mut self) {
+        self.write(String::clear);
+    }
+
+    /// Takes off a letter; with none left, goes back a level.
+    pub fn backspace(&mut self) {
+        if self.typed().is_empty() {
+            if self.levels.len() > 1 {
+                self.levels.pop();
+            }
+            return;
+        }
+        self.write(|typed| {
+            typed.pop();
+        });
+    }
+
+    /// Moves the choice, and stops at either end.
+    pub fn step(&mut self, by: isize) {
+        let level = self.level_mut();
+        let last = level.shown.len().saturating_sub(1);
+        level.chosen = level.chosen.saturating_add_signed(by).min(last);
+        self.scroll();
+    }
+
+    /// Moves the choice, and goes round.
+    pub fn turn(&mut self, by: isize) {
+        let level = self.level_mut();
+        if !level.shown.is_empty() {
+            let many = level.shown.len() as isize;
+            level.chosen = (level.chosen as isize + by).rem_euclid(many) as usize;
+            self.scroll();
+        }
+    }
+
+    pub fn page(&mut self, by: isize) {
+        self.step(by * self.room.min(1 << 20) as isize);
+    }
+
+    /// Chooses a row by its place on the screen. True when that changed something.
+    pub fn point(&mut self, line: usize) -> bool {
+        let level = self.level_mut();
+        let place = level.top + line;
+        let new = place < level.shown.len() && place != level.chosen;
+        if new {
+            level.chosen = place;
+        }
+        new
+    }
+
+    /// Goes up a level, or closes the menu.
+    pub fn back(&mut self) -> Step {
+        if self.levels.len() == 1 {
+            return Step::Close;
+        }
+        self.levels.pop();
+        Step::Stay
+    }
+
+    pub fn enter(&mut self) -> Step {
+        let level = self.level();
+        if self.preview().is_some() {
+            let typed = level.typed.clone();
+            let good = reminders::parse(&typed, self.now).is_ok();
+            return if good {
+                Step::Run(Action::Remind(typed))
+            } else {
+                Step::Stay
+            };
+        }
+        let Some(row) = level
+            .shown
+            .get(level.chosen)
+            .map(|place| &level.rows[*place])
+        else {
+            return Step::Stay;
+        };
+        match row.action.clone() {
+            Action::Nothing => Step::Stay,
+            Action::Open(menu) => {
+                self.open(menu);
+                Step::Stay
+            },
+            action => Step::Run(action),
+        }
+    }
+
+    fn open(&mut self, menu: Menu) {
+        if let Some(place) = self.levels.iter().position(|level| level.menu == menu) {
+            self.levels.truncate(place + 1);
+            return;
+        }
+        let level = Level::new(menu, menu.rows(&self.state, self.now));
+        self.levels.push(level);
+        self.scroll();
+    }
+}

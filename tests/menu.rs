@@ -40,7 +40,7 @@ fn find<'a>(rows: &'a [Row], label: &str) -> &'a Row {
 #[test]
 fn the_first_page_is_the_sections_and_typing_reaches_everything() {
     let rows = Menu::Main.rows(&state(), Local::now());
-    let sections = rows.iter().take_while(|row| row.hint != "app").count();
+    let sections = rows.iter().filter(|row| !row.deep).count();
     assert_eq!(rows[0].label, "Apps");
     assert_eq!(rows[sections - 1].label, "System");
     assert_eq!(find(&rows, "Sound").hint, "Headphones 40%");
@@ -68,16 +68,16 @@ fn a_menu_opens_with_nothing_known() {
 }
 
 #[test]
-fn sound_lists_speakers_then_mics_and_says_which_are_in_use() {
+fn sound_lists_speakers_then_mics_and_ticks_those_in_use() {
     let rows = Menu::Sound.rows(&state(), Local::now());
     let shown: Vec<_> = rows
         .iter()
-        .map(|row| (row.label.as_str(), row.hint.as_str()))
+        .map(|row| (row.label.as_str(), row.hint.as_str(), row.tick))
         .collect();
     let expected = [
-        ("LG HDR 4K", "speaker"),
-        ("Headphones", "speaker, in use"),
-        ("Digital Microphone", "mic, in use"),
+        ("LG HDR 4K", "speaker", false),
+        ("Headphones", "speaker", true),
+        ("Digital Microphone", "mic", true),
     ];
     assert_eq!(shown, expected);
 }

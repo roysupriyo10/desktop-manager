@@ -3,19 +3,20 @@
 use std::fs::OpenOptions;
 use std::io::{Read, Seek, Write};
 use std::os::fd::AsRawFd;
-use std::thread::sleep;
+use std::thread::{self, sleep};
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{anyhow, Context, Result};
 use chrono::{DateTime, Local};
 
 use crate::apps::{self, App};
 use crate::audio::{self, Kind};
+use crate::browse::Browser;
 use crate::config::Config;
+use crate::paint::Fonts;
 use crate::run::{detached, words};
 use crate::state::State;
-use crate::wofi::{ask, Answer, Line};
-use crate::{awake, popup, reminders};
+use crate::{awake, popup, reminders, screen, window};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Menu {
@@ -102,6 +103,10 @@ pub struct Row {
     pub label: String,
     pub hint: String,
     pub action: Action,
+    /// The one in use now.
+    pub tick: bool,
+    /// Found by typing, and not listed before.
+    pub deep: bool,
 }
 
 fn row(label: &str, hint: impl Into<String>, action: Action) -> Row {
@@ -109,7 +114,13 @@ fn row(label: &str, hint: impl Into<String>, action: Action) -> Row {
         label: label.into(),
         hint: hint.into(),
         action,
+        tick: false,
+        deep: false,
     }
+}
+
+fn deep(row: Row) -> Row {
+    Row { deep: true, ..row }
 }
 
 fn power(power: Power, hint: &str) -> Row {
@@ -137,17 +148,26 @@ const CAPTURES: [(&str, &str); 4] = [
 ];
 
 impl Menu {
-    fn prompt(self) -> String {
+    pub fn path(self) -> &'static str {
         match self {
-            Menu::Main => "~ $ type to search".into(),
-            Menu::Apps => "~/apps $ type to search".into(),
-            Menu::Sound => "~/sound $".into(),
-            Menu::Awake => "~/stay awake $".into(),
-            Menu::Remind => "~/remind me $ 25m check build".into(),
-            Menu::Notifications => "~/notifications $ type to search".into(),
-            Menu::Capture => "~/capture $".into(),
-            Menu::System => "~/system $".into(),
-            Menu::Confirm(power) => format!("~/system $ {}?", power.label().to_lowercase()),
+            Menu::Main => "~",
+            Menu::Apps => "~/apps",
+            Menu::Sound => "~/sound",
+            Menu::Awake => "~/stay awake",
+            Menu::Remind => "~/remind me",
+            Menu::Notifications => "~/notifications",
+            Menu::Capture => "~/capture",
+            Menu::System => "~/system",
+            Menu::Confirm(Power::LogOut) => "~/system/log out?",
+            Menu::Confirm(Power::Restart) => "~/system/restart?",
+            Menu::Confirm(_) => "~/system/shut down?",
+        }
+    }
+
+    pub fn suggestion(self) -> &'static str {
+        match self {
+            Menu::Remind => "25m check build",
+            _ => "type to search",
         }
     }
 
@@ -158,9 +178,11 @@ impl Menu {
             Menu::Sound => {
                 let list = |kind, hint: &'static str, devices: &[audio::Device]| {
                     let line = move |device: &audio::Device| {
-                        let tick = if device.current { ", in use" } else { "" };
                         let action = Action::Use(kind, device.name.clone());
-                        row(&device.label, format!("{hint}{tick}"), action)
+                        Row {
+                            tick: device.current,
+                            ..row(&device.label, hint, action)
+                        }
                     };
                     devices.iter().map(line).collect::<Vec<_>>()
                 };
@@ -273,21 +295,21 @@ fn main_rows(state: &State) -> Vec<Row> {
         row("Capture", "", Action::Open(Menu::Capture)),
         row("System", &state.battery, Action::Open(Menu::System)),
     ];
-    rows.extend(state.apps.iter().map(|app| app_row(app, "app")));
-    rows.extend(Power::ALL.iter().map(|one| power(*one, "System")));
+    rows.extend(state.apps.iter().map(|app| deep(app_row(app, "app"))));
+    rows.extend(Power::ALL.iter().map(|one| deep(power(*one, "System"))));
     rows.extend(
         CAPTURES
             .iter()
-            .map(|(label, mode)| row(label, "Capture", Action::Capture(mode))),
+            .map(|(label, mode)| deep(row(label, "Capture", Action::Capture(mode)))),
     );
     rows
 }
 
-/// Does what was chosen. Returns the level to show next, if any.
-fn act(action: Action, config: &Config) -> Result<Option<Menu>> {
+/// Does what was chosen.
+fn act(action: Action, config: &Config) -> Result<()> {
     match action {
-        Action::Open(menu) => return Ok(Some(menu)),
-        Action::Nothing => {},
+        // The menu itself opens its levels.
+        Action::Open(_) | Action::Nothing => {},
         Action::App(app) => apps::open(&app, config)?,
         Action::Start(command) => detached(&command, None)?,
         Action::Terminal(program) => {
@@ -317,15 +339,15 @@ fn act(action: Action, config: &Config) -> Result<Option<Menu>> {
             popup::message("Reminder", "cancelled", false)?;
         },
         Action::Capture(mode) => {
-            // The menu's last frame must be off the screen before the picture is taken.
-            sleep(Duration::from_millis(150));
+            // The menu's window is gone by now; the screen still has to be drawn without it.
+            sleep(Duration::from_millis(60));
             let home = dirs::home_dir().context("no home folder")?;
             let script = home.join(".config/sway/scripts/screenshot.sh");
             detached(&[script.to_string_lossy().into_owned(), mode.into()], None)?;
         },
         Action::Power(power) => detached(&words(power.command()), None)?,
     }
-    Ok(None)
+    Ok(())
 }
 
 /// Only one menu at a time: the shortcut closes the one that is open.
@@ -345,48 +367,32 @@ fn only_one() -> Result<Option<std::fs::File>> {
         write!(file, "{}", std::process::id())?;
         return Ok(Some(file));
     }
-    let mut group = String::new();
-    file.read_to_string(&mut group)?;
-    if let Ok(group) = group.trim().parse::<i32>() {
-        // SAFETY: a plain signal; the menu made itself the leader of its own group.
-        unsafe { libc::kill(-group, libc::SIGTERM) };
+    let mut menu = String::new();
+    file.read_to_string(&mut menu)?;
+    if let Ok(menu) = menu.trim().parse::<i32>() {
+        // SAFETY: a plain signal, to the menu that holds the lock.
+        unsafe { libc::kill(menu, libc::SIGTERM) };
     }
     Ok(None)
 }
 
 pub fn open(first: Menu, config: &Config) -> Result<()> {
-    // SAFETY: makes this process the leader of its group, so that closing the menu ends wofi too.
-    unsafe { libc::setpgid(0, 0) };
-    let Some(_lock) = only_one()? else {
+    let Some(lock) = only_one()? else {
         return Ok(());
     };
-    let mut path = vec![first];
-    while let Some(menu) = path.last().copied() {
-        let state = State::read();
-        let rows = menu.rows(&state, Local::now());
-        let lines: Vec<Line> = rows
-            .iter()
-            .map(|row| Line {
-                label: &row.label,
-                hint: &row.hint,
-            })
-            .collect();
-        let action = match ask(&menu.prompt(), &lines)? {
-            Answer::Line(place) => rows[place].action.clone(),
-            Answer::Typed(text) if menu == Menu::Remind => Action::Remind(text),
-            Answer::Typed(_) => Action::Nothing,
-            Answer::Left => {
-                path.pop();
-                continue;
-            },
-        };
-        match act(action, config)? {
-            Some(next) => match path.iter().position(|menu| *menu == next) {
-                Some(place) => path.truncate(place + 1),
-                None => path.push(next),
-            },
-            None => break,
-        }
-    }
-    Ok(())
+    // Everything the first picture needs is read while the window opens, so it appears complete.
+    let state = thread::spawn(State::read);
+    let fonts = thread::spawn(Fonts::load);
+    let scale = screen::focused().ok().map(|screen| screen.scale);
+    let ready = move || {
+        let state = state
+            .join()
+            .map_err(|_| anyhow!("reading how things are"))?;
+        let fonts = fonts.join().map_err(|_| anyhow!("reading the fonts"))??;
+        Ok((Browser::new(first, state, Local::now()), fonts))
+    };
+    let chosen = window::show(ready, scale)?;
+    // Closed: the shortcut opens a new one from here on, whatever the choice still does.
+    drop(lock);
+    chosen.map_or(Ok(()), |action| act(action, config))
 }
