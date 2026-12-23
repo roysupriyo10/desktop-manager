@@ -86,9 +86,9 @@ fn a_level_opens_in_place_and_going_back_keeps_what_was_typed() {
     menu.type_text("syst");
     assert_eq!(chosen(&menu), "System");
     assert_eq!(menu.enter(), Step::Stay);
-    assert_eq!((menu.path(), menu.typed()), ("~/system", ""));
+    assert_eq!((menu.path().as_str(), menu.typed()), ("~/system", ""));
     assert_eq!(menu.back(), Step::Stay);
-    assert_eq!((menu.path(), menu.typed()), ("~", "syst"));
+    assert_eq!((menu.path().as_str(), menu.typed()), ("~", "syst"));
     assert_eq!(menu.back(), Step::Close);
 }
 
@@ -146,7 +146,7 @@ fn a_reminder_is_shown_as_it_is_typed() {
     menu.type_text("25m check build");
     assert_eq!(
         menu.preview(),
-        Some(("check build".into(), "in 25 min".into()))
+        Some(("in 25 min".into(), "check build".into()))
     );
     assert_eq!(
         menu.enter(),
@@ -192,15 +192,25 @@ fn a_persons_own_words_find_an_entry() {
 }
 
 #[test]
-fn in_the_light_menu_a_number_is_a_level_for_each_screen() {
-    let mut menu = browser(Menu::Light);
+fn a_screen_is_picked_and_then_its_level_is_typed() {
+    let mut menu = browser(Menu::Main);
+    menu.type_text("light");
+    menu.enter();
+    assert_eq!(shown(&menu), ["LG HDR 4K", "Laptop"]);
+    menu.turn(1);
+    assert_eq!(menu.enter(), Step::Stay);
+    assert_eq!(menu.path(), "~/light/Laptop");
+    assert_eq!(shown(&menu)[0], "100%", "or one of these");
     menu.type_text("65");
-    assert_eq!(shown(&menu), ["LG HDR 4K 65%", "Laptop 65%"]);
-    assert_eq!(
-        menu.enter(),
-        Step::Run(Action::Light("HDMI-A-1".into(), 65))
-    );
-    menu.clear();
-    menu.type_text("0");
-    assert!(!shown(&menu).contains(&"Laptop 0%"), "never black");
+    assert_eq!(menu.preview(), Some(("65%".into(), "Laptop".into())));
+    assert!(shown(&menu).is_empty());
+    assert_eq!(menu.enter(), Step::Run(Action::Light("eDP-1".into(), 65)));
+    for wrong in ["0", "101", "dim"] {
+        menu.clear();
+        menu.type_text(wrong);
+        assert_eq!(menu.preview().unwrap().0, "", "{wrong}");
+        assert_eq!(menu.enter(), Step::Stay, "{wrong}");
+    }
+    menu.back();
+    assert_eq!(menu.path(), "~/light");
 }

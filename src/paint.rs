@@ -164,7 +164,7 @@ impl Sheet<'_> {
         self.pixels.fill(0);
         let end = self.width as f32 / self.scale;
         let middle = ROW / 2.0;
-        let after = self.write(&fonts.bold, menu.path(), LABEL, middle, end, ACCENT);
+        let after = self.write(&fonts.bold, &menu.path(), LABEL, middle, end, ACCENT);
         let (sign, colour) = if menu.in_shell() {
             (" ! ", SHELL)
         } else {
@@ -184,11 +184,11 @@ impl Sheet<'_> {
                 DIM,
             );
         }
-        if let Some((words, when)) = menu.preview() {
+        if let Some((value, words)) = menu.preview() {
             let middle = FIRST_ROW + ROW / 2.0;
-            let colour = if when.is_empty() { DIM } else { WHITE };
-            let after = self.write(&fonts.bold, &when, LABEL, middle, end, ACCENT);
-            let start = if when.is_empty() { LABEL } else { after + GAP };
+            let colour = if value.is_empty() { DIM } else { WHITE };
+            let after = self.write(&fonts.bold, &value, LABEL, middle, end, ACCENT);
+            let start = if value.is_empty() { LABEL } else { after + GAP };
             self.write(&fonts.medium, &words, start, middle, end, colour);
             return;
         }

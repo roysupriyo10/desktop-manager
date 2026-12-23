@@ -16,8 +16,9 @@ use crate::config::Config;
 use crate::level::Change;
 use crate::paint::Fonts;
 use crate::run::{detached, output, words};
+use crate::screen::{self, Screen};
 use crate::state::{Notice, State};
-use crate::{attention, awake, brightness, popup, reminders, screen, shell, window};
+use crate::{attention, awake, brightness, popup, reminders, shell, window};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Menu {
@@ -31,6 +32,9 @@ pub enum Menu {
     Capture,
     System,
     Shell,
+    /// The level of one screen, by its place in the list.
+    #[value(skip)]
+    Level(usize),
     #[value(skip)]
     Confirm(Power),
 }
@@ -186,7 +190,7 @@ impl Menu {
             Menu::Main => "~",
             Menu::Apps => "~/apps",
             Menu::Sound => "~/sound",
-            Menu::Light => "~/light",
+            Menu::Light | Menu::Level(_) => "~/light",
             Menu::Awake => "~/stay awake",
             Menu::Remind => "~/remind me",
             Menu::Notifications => "~/notifications",
@@ -202,6 +206,7 @@ impl Menu {
     pub fn suggestion(self) -> &'static str {
         match self {
             Menu::Remind => "25m check build",
+            Menu::Level(_) => "a percentage, such as 65",
             Menu::Shell => "a command, or part of one you ran before",
             Menu::Main => "type to search, ! to run a command",
             _ => "type to search",
@@ -228,7 +233,8 @@ impl Menu {
                 rows.extend(mute_rows(state));
                 rows
             },
-            Menu::Light => light_rows(state),
+            Menu::Light => state.screens.iter().enumerate().map(screen_row).collect(),
+            Menu::Level(place) => state.screens.get(place).map(levels).unwrap_or_default(),
             Menu::Awake => {
                 let mut rows = Vec::new();
                 if let Some(until) = &state.awake {
@@ -339,11 +345,17 @@ fn main_rows(state: &State) -> Vec<Row> {
     let on = on.map_or("", |(screen, _)| screen.label.as_str());
     let awake = state.awake.as_deref().unwrap_or("off");
     let notices = count(state.notices.len());
+    // With one screen there is nothing to pick first.
+    let lights = if state.screens.len() == 1 {
+        Menu::Level(0)
+    } else {
+        Menu::Light
+    };
     let mut rows = vec![
         open("Apps", "", Menu::Apps).tags("programs launch start"),
         open("Sound", &speaker.unwrap_or_default(), Menu::Sound)
             .tags("audio volume speaker headphones mic microphone output input"),
-        open("Light", &light.unwrap_or_default(), Menu::Light)
+        open("Light", &light.unwrap_or_default(), lights)
             .tags("brightness dim screen backlight monitor lamp"),
         open("Stay awake", awake, Menu::Awake).tags("caffeine caffeinate sleep idle inhibit"),
         open("Remind me", &waiting, Menu::Remind).tags("reminder timer alarm notify later"),
@@ -355,6 +367,7 @@ fn main_rows(state: &State) -> Vec<Row> {
         row("Display", on, Action::Start(words(&["wdisplays"])))
             .tags("monitor screen arrange resolution scale layout displays"),
         open("Capture", "", Menu::Capture).tags("screenshot screen picture grab"),
+        power(Power::Lock, ""),
         open("System", &state.battery, Menu::System).tags("power session battery"),
     ];
     // "Display" opens wdisplays already, so its own entry would only be the same thing twice.
@@ -370,13 +383,16 @@ fn main_rows(state: &State) -> Vec<Row> {
             .filter(|app| !own(app))
             .map(|app| deep(app_row(app, "app"))),
     );
-    rows.extend(Power::ALL.iter().map(|one| deep(power(*one, "System"))));
+    let others = Power::ALL.into_iter().filter(|one| *one != Power::Lock);
+    rows.extend(others.map(|one| deep(power(one, "System"))));
     rows.extend(
         CAPTURES
             .iter()
             .map(|(label, mode)| deep(row(label, "Capture", Action::Capture(mode)).tags(SHOT))),
     );
-    rows.extend(light_rows(state).into_iter().map(deep));
+    let light =
+        |(screen, _): &(Screen, Option<u8>)| LEVELS.map(|level| deep(light_row(screen, level)));
+    rows.extend(state.screens.iter().flat_map(light));
     rows.extend(mute_rows(state).into_iter().map(deep));
     rows
 }
@@ -384,19 +400,26 @@ fn main_rows(state: &State) -> Vec<Row> {
 const SHOT: &str = "screenshot picture grab";
 const LEVELS: [u8; 6] = [100, 80, 60, 40, 20, 5];
 
-pub fn light_row(screen: &str, connector: &str, level: u8) -> Row {
-    let action = Action::Light(connector.into(), level);
-    row(&format!("{screen} {level}%"), "light", action).tags("brightness dim screen backlight")
+pub fn light_row(screen: &Screen, level: u8) -> Row {
+    let action = Action::Light(screen.connector.clone(), level);
+    row(&format!("{} {level}%", screen.label), "light", action)
+        .tags("brightness dim screen backlight")
 }
 
-fn light_rows(state: &State) -> Vec<Row> {
-    let rows = |(screen, now): &(screen::Screen, Option<u8>)| {
-        LEVELS.map(|level| Row {
-            tick: *now == Some(level),
-            ..light_row(&screen.label, &screen.connector, level)
-        })
+fn screen_row((place, (screen, level)): (usize, &(Screen, Option<u8>))) -> Row {
+    let level = level.map(|level| format!("{level}%")).unwrap_or_default();
+    row(&screen.label, level, Action::Open(Menu::Level(place)))
+}
+
+/// The levels to pick for a screen, when none is typed.
+fn levels((screen, now): &(Screen, Option<u8>)) -> Vec<Row> {
+    let one = |level: u8| Row {
+        label: format!("{level}%"),
+        hint: String::new(),
+        tick: *now == Some(level),
+        ..light_row(screen, level)
     };
-    state.screens.iter().flat_map(rows).collect()
+    LEVELS.map(one).into()
 }
 
 fn mute_rows(state: &State) -> Vec<Row> {

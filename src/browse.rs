@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use chrono::{DateTime, Local};
 
-use crate::menu::{light_row, shell_row, Action, Menu, Row};
+use crate::menu::{shell_row, Action, Menu, Row};
 use crate::reminders;
 use crate::shell;
 use crate::state::State;
@@ -158,9 +158,20 @@ impl Browser {
         self.scroll();
     }
 
-    /// Where we are, such as "~/sound".
-    pub fn path(&self) -> &'static str {
-        self.level().menu.path()
+    /// Where we are, such as "~/sound" or "~/light/Laptop".
+    pub fn path(&self) -> String {
+        let menu = self.level().menu;
+        match menu {
+            Menu::Level(place) => {
+                let screen = self
+                    .state
+                    .screens
+                    .get(place)
+                    .map_or("", |(screen, _)| &screen.label);
+                format!("{}/{screen}", menu.path())
+            },
+            _ => menu.path().into(),
+        }
     }
 
     pub fn typed(&self) -> &str {
@@ -190,14 +201,47 @@ impl Browser {
         self.level().menu.suggestion()
     }
 
-    /// What typing a reminder would make, in place of the rows.
-    pub fn preview(&self) -> Option<(String, String)> {
+    /// What the words typed would do, where they are no search: a reminder, or a screen's level.
+    /// None there means that they do nothing yet.
+    fn typed_action(&self) -> Option<Option<(Action, String, String)>> {
         let level = self.level();
-        (level.menu == Menu::Remind && !level.typed.is_empty()).then(|| {
-            match reminders::parse(&level.typed, self.now) {
-                Ok((due, words)) => (words, reminders::wait(due, self.now)),
-                Err(_) => ("25m check build, or 15:30 call home".into(), String::new()),
-            }
+        let typed = level.typed.trim();
+        match level.menu {
+            _ if typed.is_empty() => None,
+            Menu::Remind => Some(reminders::parse(typed, self.now).ok().map(|(due, words)| {
+                (
+                    Action::Remind(typed.into()),
+                    reminders::wait(due, self.now),
+                    words,
+                )
+            })),
+            Menu::Level(place) => {
+                let (screen, _) = self.state.screens.get(place)?;
+                let level = typed.trim_end_matches('%').parse::<u8>().ok();
+                Some(
+                    level
+                        .filter(|level| (1..=100).contains(level))
+                        .map(|level| {
+                            let action = Action::Light(screen.connector.clone(), level);
+                            (action, format!("{level}%"), screen.label.clone())
+                        }),
+                )
+            },
+            _ => None,
+        }
+    }
+
+    /// What Enter would make of the words typed, in place of the rows: its time or level, and
+    /// its words. Without the first, the words say what to type.
+    pub fn preview(&self) -> Option<(String, String)> {
+        let hint = match self.level().menu {
+            Menu::Level(_) => "a percentage from 1 to 100",
+            _ => "25m check build, or 15:30 call home",
+        };
+        self.typed_action().map(|action| {
+            action.map_or((String::new(), hint.into()), |(_, value, words)| {
+                (value, words)
+            })
         })
     }
 
@@ -224,22 +268,9 @@ impl Browser {
     }
 
     fn write(&mut self, change: impl FnOnce(&mut String)) {
-        let screens = self.state.screens.clone();
         let level = self.level_mut();
         change(&mut level.typed);
         level.find();
-        // In the light menu a number is a level, for each screen.
-        if level.menu == Menu::Light {
-            level.rows.truncate(level.kept);
-            let number = level.typed.trim().trim_end_matches('%').parse::<u8>();
-            if let Some(number) = number.ok().filter(|number| (1..=100).contains(number)) {
-                let made = screens
-                    .iter()
-                    .map(|(one, _)| light_row(&one.label, &one.connector, number));
-                level.rows.extend(made);
-                level.shown = (level.kept..level.rows.len()).collect();
-            }
-        }
     }
 
     pub fn type_text(&mut self, text: &str) {
@@ -321,14 +352,8 @@ impl Browser {
 
     pub fn enter(&mut self) -> Step {
         let level = self.level();
-        if self.preview().is_some() {
-            let typed = level.typed.clone();
-            let good = reminders::parse(&typed, self.now).is_ok();
-            return if good {
-                Step::Run(Action::Remind(typed))
-            } else {
-                Step::Stay
-            };
+        if let Some(typed) = self.typed_action() {
+            return typed.map_or(Step::Stay, |(action, ..)| Step::Run(action));
         }
         let Some(row) = level
             .shown

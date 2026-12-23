@@ -157,6 +157,17 @@ fn notifications_show_their_app_and_words() {
 }
 
 #[test]
+fn locking_is_on_the_first_page_and_listed_once() {
+    let rows = Menu::Main.rows(&state(), Local::now());
+    let locks: Vec<_> = rows
+        .iter()
+        .filter(|row| row.action == Action::Power(Power::Lock))
+        .collect();
+    assert_eq!(locks.len(), 1);
+    assert!(!locks[0].deep);
+}
+
+#[test]
 fn what_a_section_opens_is_not_listed_twice() {
     let mut state = state();
     state.apps.push(App {
