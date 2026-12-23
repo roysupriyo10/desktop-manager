@@ -8,6 +8,7 @@ pub mod browse;
 pub mod bus;
 pub mod cli;
 pub mod config;
+pub mod dark;
 pub mod ddc;
 pub mod level;
 pub mod lock;

@@ -6,7 +6,7 @@ use crate::audio::{self, Kind};
 use crate::config::Config;
 use crate::level::Change;
 use crate::menu::{self, Menu};
-use crate::{brightness, lock, popup, reminders};
+use crate::{brightness, dark, lock, popup, reminders};
 use chrono::Local;
 
 /// Volume, brightness and the rest of the desktop, from one command.
@@ -39,6 +39,8 @@ pub enum Command {
         #[arg(long, hide = true)]
         hold: bool,
     },
+    /// Lock, and turn the screens off until a key or a touch
+    Dark,
     /// Show a notification for each window that wants attention, until stopped
     Watch,
     /// Remind me later: dm remind 25m check build. Without words, lists what is waiting
@@ -76,6 +78,7 @@ pub fn run(cli: Cli) -> Result<()> {
         },
         Command::Lock { hold: true } => lock::hold(),
         Command::Lock { .. } => lock::lock(),
+        Command::Dark => dark::dark(),
         Command::Watch => attention::watch(),
         Command::Remind { due: true, words } => popup::message("Reminder", &words.join(" "), true),
         Command::Remind { words, .. } if words.is_empty() => {
