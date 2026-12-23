@@ -276,8 +276,8 @@ fn beside(news: &Sender<News>) {
         Ok(())
     });
     start(|news| {
-        let bus = bus::system(Duration::from_secs(10))?;
-        finger::watch(&bus, |finger| Ok(news.send(News::Finger(finger))?))
+        let connect = || bus::system(Duration::from_secs(10));
+        finger::watch(connect, |finger| Ok(news.send(News::Finger(finger))?))
     });
     start(|news| {
         let bus = bus::system(Duration::from_secs(5))?;

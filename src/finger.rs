@@ -28,13 +28,20 @@ pub enum Finger {
 
 /// Tells of every touch until the right one, or until there were too many wrong ones. Without a
 /// reader, or a finger it knows, it returns at once.
-pub fn watch(bus: &Connection, tell: impl Fn(Finger) -> Result<()>) -> Result<()> {
+///
+/// Every attempt has a connection of its own, and only its end gives the reader back. fprintd's
+/// `Release` takes half a second, and a program that ends meanwhile, as the lock does once it is
+/// open, leaves fprintd stuck with a reader that nobody can have any more.
+pub fn watch(
+    connect: impl Fn() -> Result<Connection>,
+    tell: impl Fn(Finger) -> Result<()>,
+) -> Result<()> {
     let mut wrong = 0;
     let mut known = false;
     let mut pause = SHORTEST;
     loop {
         let mut heard = false;
-        let error = match listen(bus, &tell, &mut wrong, &mut heard) {
+        let error = match listen(&connect()?, &tell, &mut wrong, &mut heard) {
             Ok(()) => return Ok(()),
             // Once it has listened, a missing reader is one that has yet to come back.
             Err(error) if !known && !heard && absent(&error) => return Ok(()),
@@ -75,9 +82,7 @@ fn listen(
     let reader = Proxy::new(bus, SERVICE, path, "net.reactivated.Fprint.Device")?;
     // No name stands for whoever asks.
     reader.call::<_, _, ()>("Claim", &"")?;
-    let end = touches(&reader, tell, wrong, heard);
-    let _ = reader.call::<_, _, ()>("Release", &());
-    end
+    touches(&reader, tell, wrong, heard)
 }
 
 fn touches(

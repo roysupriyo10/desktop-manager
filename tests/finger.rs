@@ -30,12 +30,32 @@ impl Bus {
     }
 
     fn join(&self) -> Connection {
-        Builder::address(self.1.as_str())
-            .unwrap()
-            .method_timeout(Duration::from_secs(5))
-            .build()
-            .unwrap()
+        join(&self.1)
     }
+
+    /// Whether whoever had this name leaves the bus soon.
+    fn loses(&self, name: &str) -> bool {
+        let bus = self.join();
+        let owned = || {
+            let service = Some("org.freedesktop.DBus");
+            let path = "/org/freedesktop/DBus";
+            let reply = bus.call_method(service, path, service, "NameHasOwner", &name);
+            reply.unwrap().body().deserialize::<bool>().unwrap()
+        };
+        let start = Instant::now();
+        while owned() && start.elapsed() < SOON {
+            thread::sleep(Duration::from_millis(20));
+        }
+        !owned()
+    }
+}
+
+fn join(address: &str) -> Connection {
+    Builder::address(address)
+        .unwrap()
+        .method_timeout(Duration::from_secs(5))
+        .build()
+        .unwrap()
 }
 
 impl Drop for Bus {
@@ -82,7 +102,7 @@ impl Reader {
     }
 
     fn release(&self) {
-        let _ = self.calls.lock().unwrap().send("release");
+        panic!("a lock that ends before the answer leaves fprintd stuck");
     }
 
     fn verify_start(&self, finger: &str) -> Result<(), Failure> {
@@ -116,13 +136,19 @@ fn fprintd(bus: &Bus, reader: bool, fingers: bool) -> (Connection, Receiver<&'st
     (service, called)
 }
 
-/// Watches in a thread, and hands over what it tells. The channel closes when it returns.
-fn watching(bus: &Bus) -> (Receiver<Finger>, String) {
+/// Watches in a thread, and hands over what it tells and the names it has on the bus. The first
+/// channel closes when it returns.
+fn watching(bus: &Bus) -> (Receiver<Finger>, Receiver<String>) {
     let (tell, told) = channel();
-    let connection = bus.join();
-    let name = connection.unique_name().unwrap().to_string();
-    thread::spawn(move || watch(&connection, |finger| Ok(tell.send(finger)?)));
-    (told, name)
+    let (name, names) = channel();
+    let address = bus.1.clone();
+    let connect = move || {
+        let connection = join(&address);
+        name.send(connection.unique_name().unwrap().to_string())?;
+        Ok(connection)
+    };
+    thread::spawn(move || watch(connect, |finger| Ok(tell.send(finger)?)));
+    (told, names)
 }
 
 fn say(service: &Connection, to: Option<&str>, said: &str, done: bool) {
@@ -141,7 +167,7 @@ fn await_call(called: &Receiver<&'static str>, call: &str) {
 fn a_known_finger_opens_and_others_are_told() {
     let bus = Bus::start();
     let (service, called) = fprintd(&bus, true, true);
-    let (told, _) = watching(&bus);
+    let (told, names) = watching(&bus);
     assert_eq!(told.recv_timeout(SOON), Ok(Finger::Awaited));
     await_call(&called, "start");
     say(&service, None, "verify-retry-scan", false);
@@ -151,14 +177,17 @@ fn a_known_finger_opens_and_others_are_told() {
     say(&service, None, "verify-match", true);
     assert_eq!(told.recv_timeout(SOON), Ok(Finger::Right));
     assert!(told.recv_timeout(SOON).is_err(), "it has ended");
-    await_call(&called, "release");
+    assert!(
+        bus.loses(&names.recv().unwrap()),
+        "it gives the reader back"
+    );
 }
 
 #[test]
 fn five_wrong_fingers_end_it() {
     let bus = Bus::start();
     let (service, called) = fprintd(&bus, true, true);
-    let (told, _) = watching(&bus);
+    let (told, names) = watching(&bus);
     assert_eq!(told.recv_timeout(SOON), Ok(Finger::Awaited));
     for touch in 1..=5 {
         await_call(&called, "start");
@@ -170,7 +199,10 @@ fn five_wrong_fingers_end_it() {
         };
         assert_eq!(told.recv_timeout(SOON), Ok(expected));
     }
-    await_call(&called, "release");
+    assert!(
+        bus.loses(&names.recv().unwrap()),
+        "it gives the reader back"
+    );
     say(&service, None, "verify-match", true);
     assert!(told.recv_timeout(SOON).is_err(), "it listens no more");
 }
@@ -179,12 +211,15 @@ fn five_wrong_fingers_end_it() {
 fn it_listens_again_after_sleep_and_still_counts() {
     let bus = Bus::start();
     let (service, called) = fprintd(&bus, true, true);
-    let (told, _) = watching(&bus);
+    let (told, names) = watching(&bus);
     assert_eq!(told.recv_timeout(SOON), Ok(Finger::Awaited));
     await_call(&called, "start");
     say(&service, None, "verify-disconnected", true);
     assert_eq!(told.recv_timeout(SOON), Ok(Finger::Off));
-    await_call(&called, "release");
+    assert!(
+        bus.loses(&names.recv().unwrap()),
+        "it gives the reader back"
+    );
     await_call(&called, "start");
     assert_eq!(told.recv_timeout(SOON), Ok(Finger::Awaited));
     say(&service, None, "verify-match", true);
@@ -195,12 +230,12 @@ fn it_listens_again_after_sleep_and_still_counts() {
 fn only_fprintd_can_say_that_it_was_the_right_finger() {
     let bus = Bus::start();
     let (service, called) = fprintd(&bus, true, true);
-    let (told, name) = watching(&bus);
+    let (told, names) = watching(&bus);
     assert_eq!(told.recv_timeout(SOON), Ok(Finger::Awaited));
     await_call(&called, "start");
     let liar = bus.join();
     say(&liar, None, "verify-match", true);
-    say(&liar, Some(&name), "verify-match", true);
+    say(&liar, Some(&names.recv().unwrap()), "verify-match", true);
     assert!(told.recv_timeout(Duration::from_secs(1)).is_err());
     say(&service, None, "verify-match", true);
     assert_eq!(told.recv_timeout(SOON), Ok(Finger::Right));
@@ -212,8 +247,7 @@ fn without_a_reader_or_a_finger_it_ends_at_once() {
         let bus = Bus::start();
         let _service = service.then(|| fprintd(&bus, reader, false));
         let start = Instant::now();
-        let connection = bus.join();
-        watch(&connection, |finger| panic!("it told {finger:?}")).unwrap();
+        watch(|| Ok(bus.join()), |finger| panic!("it told {finger:?}")).unwrap();
         assert!(start.elapsed() < Duration::from_secs(1));
     }
 }
