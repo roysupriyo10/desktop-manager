@@ -509,6 +509,17 @@ impl Browser {
         self.write(|typed| typed.extend(text.chars().filter(|letter| !letter.is_control())));
     }
 
+    /// Types what was copied, on one line: the lines of a command follow each other as they would
+    /// in a script. It never runs by itself.
+    pub fn paste(&mut self, text: &str) {
+        let text = text.replace('\r', "").replace("\\\n", "");
+        let command =
+            self.in_shell() || (self.typed().is_empty() && text.trim_start().starts_with('!'));
+        let between = if command { "; " } else { " " };
+        let text = text.trim_matches('\n').replace('\n', between);
+        self.type_text(&text.replace('\t', " "));
+    }
+
     pub fn delete_word(&mut self) {
         self.write(|typed| {
             let kept = typed.trim_end().rfind(' ').map_or(0, |place| place + 1);

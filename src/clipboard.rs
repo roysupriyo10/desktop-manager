@@ -1,11 +1,16 @@
 //! Putting a file on the clipboard so that each program takes what it can: a chat or a file
-//! manager the file itself, a terminal its path.
+//! manager the file itself, a terminal its path. And reading the text that is there.
 
 use std::fmt::Write;
+use std::io::Read;
 use std::path::Path;
 
 use anyhow::{Context, Result};
 use wl_clipboard_rs::copy::{MimeSource, MimeType, Options, Source};
+use wl_clipboard_rs::paste::{self, ClipboardType, Seat};
+
+/// More than anyone types. The rest of a longer text is left out.
+const MOST: u64 = 64 * 1024;
 
 /// "file:///home/a%20b.mp4".
 pub fn address(path: &Path) -> String {
@@ -49,4 +54,13 @@ pub fn hold(path: &Path) -> Result<()> {
     let mut options = Options::new();
     options.foreground(true);
     options.copy_multi(sources).context("copying the file")
+}
+
+/// The text that was copied. It comes from the program that has it, which can take its time.
+pub fn text() -> Result<String> {
+    let (place, kind) = (ClipboardType::Regular, paste::MimeType::Text);
+    let (text, _) = paste::get_contents(place, Seat::Unspecified, kind)?;
+    let mut bytes = Vec::new();
+    text.take(MOST).read_to_end(&mut bytes)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }

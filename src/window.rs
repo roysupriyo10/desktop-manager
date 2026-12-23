@@ -50,6 +50,7 @@ use wayland_protocols::wp::{
 };
 
 use crate::browse::{Browser, Step};
+use crate::clipboard;
 use crate::menu::Action;
 use crate::network::{self, Network};
 use crate::paint::{self, Fonts, Sheet, BACKDROP};
@@ -59,6 +60,7 @@ use crate::state;
 enum News {
     Network(Network),
     Looked,
+    Pasted(String),
 }
 
 struct Window {
@@ -136,6 +138,7 @@ pub fn show(
             match event {
                 Event::Msg(News::Network(network)) => window.menu.renew(network),
                 Event::Msg(News::Looked) => window.menu.looked(),
+                Event::Msg(News::Pasted(text)) => window.menu.paste(&text),
                 Event::Closed => return,
             }
             window.draw();
@@ -202,6 +205,15 @@ impl Window {
                 let _ = news.send(News::Looked);
             });
         }
+    }
+
+    /// Asks for the text that was copied, and types it once it is there.
+    fn paste(&self) {
+        let news = self.news.clone();
+        thread::spawn(move || match clipboard::text() {
+            Ok(text) => drop(news.send(News::Pasted(text))),
+            Err(error) => eprintln!("pasting: {error:#}"),
+        });
     }
 
     fn draw(&mut self) {
@@ -280,6 +292,7 @@ impl Window {
                     (Keysym::Home, _) => menu.step(isize::MIN),
                     (Keysym::End, _) => menu.step(isize::MAX),
                     (Keysym::u, true) => menu.clear(),
+                    (Keysym::v | Keysym::V, true) if self.modifiers.shift => return self.paste(),
                     (Keysym::w | Keysym::BackSpace, true) => menu.delete_word(),
                     (Keysym::BackSpace, false) => menu.backspace(),
                     (_, false) if !self.modifiers.logo && !self.modifiers.alt => {

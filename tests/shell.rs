@@ -120,3 +120,21 @@ fn a_command_runs_as_if_it_had_been_typed() {
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&output.stdout), "it's,two,0gone");
 }
+
+#[test]
+fn what_is_pasted_stays_on_one_line_and_waits_for_enter() {
+    let mut menu = shell();
+    menu.type_text("sudo ");
+    menu.paste("pacman -S \\\r\n\tfoot\r\necho done\n");
+    assert_eq!(menu.typed(), "sudo pacman -S  foot; echo done");
+    menu.clear();
+    menu.backspace();
+    menu.paste("!uname\nid\n");
+    assert!(menu.in_shell(), "as if it had been typed");
+    assert_eq!(menu.typed(), "uname; id");
+    menu.clear();
+    menu.backspace();
+    menu.paste("two\nwords\n");
+    assert!(!menu.in_shell());
+    assert_eq!(menu.typed(), "two words");
+}
