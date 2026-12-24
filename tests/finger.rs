@@ -1,13 +1,14 @@
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, PipeReader, Read};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use desktop_manager::finger::{watch, Finger};
 use zbus::blocking::{connection::Builder, Connection};
-use zbus::zvariant::OwnedObjectPath;
+use zbus::zvariant::{OwnedFd, OwnedObjectPath};
 
 const READER: &str = "/net/reactivated/Fprint/Device/0";
 const DEVICE: &str = "net.reactivated.Fprint.Device";
@@ -62,6 +63,103 @@ impl Drop for Bus {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
+    }
+}
+
+/// The part of logind that is asked. Sleep waits for as long as anyone has the other end.
+struct Login {
+    /// On the way to sleep already.
+    going: Arc<AtomicBool>,
+    held: Mutex<Sender<PipeReader>>,
+}
+
+/// The session of the lock, and whether it is the one on the screen.
+struct Session {
+    active: bool,
+}
+
+const SESSION: &str = "/org/freedesktop/login1/session/_31";
+
+#[zbus::interface(name = "org.freedesktop.login1.Session")]
+impl Session {
+    #[zbus(property)]
+    fn active(&self) -> bool {
+        self.active
+    }
+}
+
+#[derive(Debug, zbus::DBusError)]
+#[zbus(prefix = "org.freedesktop.login1")]
+enum Refusal {
+    #[zbus(error)]
+    ZBus(zbus::Error),
+    OperationInProgress(String),
+}
+
+#[zbus::interface(name = "org.freedesktop.login1.Manager")]
+impl Login {
+    fn get_session(&self, id: &str) -> OwnedObjectPath {
+        assert_eq!(id, "auto");
+        OwnedObjectPath::try_from(SESSION).unwrap()
+    }
+
+    fn inhibit(&self, what: &str, _who: &str, _why: &str, mode: &str) -> Result<OwnedFd, Refusal> {
+        assert_eq!((what, mode), ("sleep", "delay"));
+        if self.going.load(Ordering::SeqCst) {
+            return Err(Refusal::OperationInProgress("going to sleep".into()));
+        }
+        let (reader, writer) = std::io::pipe().unwrap();
+        self.held.lock().unwrap().send(reader).unwrap();
+        Ok(std::os::fd::OwnedFd::from(writer).into())
+    }
+}
+
+struct Sleep {
+    service: Connection,
+    going: Arc<AtomicBool>,
+    held: Receiver<PipeReader>,
+}
+
+impl Sleep {
+    fn on(bus: &Bus) -> Self {
+        let (held, holds) = channel();
+        let going = Arc::new(AtomicBool::new(false));
+        let login = Login {
+            going: going.clone(),
+            held: Mutex::new(held),
+        };
+        let service = Builder::address(bus.1.as_str())
+            .unwrap()
+            .serve_at("/org/freedesktop/login1", login)
+            .unwrap()
+            .serve_at(SESSION, Session { active: true })
+            .unwrap()
+            .name("org.freedesktop.login1")
+            .unwrap()
+            .build()
+            .unwrap();
+        Self {
+            service,
+            going,
+            held: holds,
+        }
+    }
+
+    fn front(&self, active: bool) {
+        let session = self.service.object_server();
+        let session = session.interface::<_, Session>(SESSION).unwrap();
+        session.get_mut().active = active;
+        let held = session.get();
+        zbus::block_on(held.active_changed(session.signal_emitter())).unwrap();
+    }
+
+    fn prepare(&self, going: bool) {
+        self.going.store(going, Ordering::SeqCst);
+        let interface = "org.freedesktop.login1.Manager";
+        let path = "/org/freedesktop/login1";
+        self.service
+            .emit_signal(None::<&str>, path, interface, "PrepareForSleep", &going)
+            .unwrap();
     }
 }
 
@@ -166,6 +264,7 @@ fn await_call(called: &Receiver<&'static str>, call: &str) {
 #[test]
 fn a_known_finger_opens_and_others_are_told() {
     let bus = Bus::start();
+    let _sleep = Sleep::on(&bus);
     let (service, called) = fprintd(&bus, true, true);
     let (told, names) = watching(&bus);
     assert_eq!(told.recv_timeout(SOON), Ok(Finger::Awaited));
@@ -186,6 +285,7 @@ fn a_known_finger_opens_and_others_are_told() {
 #[test]
 fn five_wrong_fingers_end_it() {
     let bus = Bus::start();
+    let _sleep = Sleep::on(&bus);
     let (service, called) = fprintd(&bus, true, true);
     let (told, names) = watching(&bus);
     assert_eq!(told.recv_timeout(SOON), Ok(Finger::Awaited));
@@ -210,6 +310,7 @@ fn five_wrong_fingers_end_it() {
 #[test]
 fn it_listens_again_after_sleep_and_still_counts() {
     let bus = Bus::start();
+    let _sleep = Sleep::on(&bus);
     let (service, called) = fprintd(&bus, true, true);
     let (told, names) = watching(&bus);
     assert_eq!(told.recv_timeout(SOON), Ok(Finger::Awaited));
@@ -229,6 +330,7 @@ fn it_listens_again_after_sleep_and_still_counts() {
 #[test]
 fn only_fprintd_can_say_that_it_was_the_right_finger() {
     let bus = Bus::start();
+    let _sleep = Sleep::on(&bus);
     let (service, called) = fprintd(&bus, true, true);
     let (told, names) = watching(&bus);
     assert_eq!(told.recv_timeout(SOON), Ok(Finger::Awaited));
@@ -245,9 +347,78 @@ fn only_fprintd_can_say_that_it_was_the_right_finger() {
 fn without_a_reader_or_a_finger_it_ends_at_once() {
     for (service, reader) in [(false, false), (true, false), (true, true)] {
         let bus = Bus::start();
+        let _sleep = Sleep::on(&bus);
         let _service = service.then(|| fprintd(&bus, reader, false));
         let start = Instant::now();
         watch(|| Ok(bus.join()), |finger| panic!("it told {finger:?}")).unwrap();
         assert!(start.elapsed() < Duration::from_secs(1));
     }
+}
+
+#[test]
+fn the_reader_is_off_before_the_laptop_sleeps_and_listens_after() {
+    let bus = Bus::start();
+    let sleep = Sleep::on(&bus);
+    let (_service, called) = fprintd(&bus, true, true);
+    let (told, names) = watching(&bus);
+    assert_eq!(told.recv_timeout(SOON), Ok(Finger::Awaited));
+    await_call(&called, "start");
+    let mut held = sleep.held.recv_timeout(SOON).unwrap();
+    sleep.prepare(true);
+    let start = Instant::now();
+    assert!(
+        bus.loses(&names.recv().unwrap()),
+        "it gives the reader back"
+    );
+    assert!(start.elapsed() < Duration::from_millis(500));
+    assert_eq!(held.read(&mut [0]).unwrap(), 0, "and lets it sleep");
+    let took = start.elapsed();
+    assert!(took >= Duration::from_millis(900), "too early: {took:?}");
+    assert!(took < SOON, "logind waits five seconds at most: {took:?}");
+    assert_eq!(told.recv_timeout(SOON), Ok(Finger::Off));
+    thread::sleep(Duration::from_millis(1500));
+    assert!(called.try_recv().is_err(), "nobody touches the reader");
+    sleep.prepare(false);
+    while told.recv_timeout(SOON).unwrap() != Finger::Awaited {}
+}
+
+#[test]
+fn a_lock_on_the_way_to_sleep_leaves_the_reader_alone() {
+    let bus = Bus::start();
+    let sleep = Sleep::on(&bus);
+    sleep.prepare(true);
+    let (service, called) = fprintd(&bus, true, true);
+    let (told, _names) = watching(&bus);
+    assert_eq!(told.recv_timeout(SOON), Ok(Finger::Off));
+    thread::sleep(Duration::from_millis(2500));
+    assert!(called.try_recv().is_err(), "nobody touches the reader");
+    sleep.prepare(false);
+    while told.recv_timeout(SOON).unwrap() != Finger::Awaited {}
+    await_call(&called, "start");
+    say(&service, None, "verify-match", true);
+    assert_eq!(told.recv_timeout(SOON), Ok(Finger::Right));
+}
+
+#[test]
+fn a_lock_behind_another_person_leaves_the_reader_to_them() {
+    let bus = Bus::start();
+    let sleep = Sleep::on(&bus);
+    sleep.front(false);
+    let (_service, called) = fprintd(&bus, true, true);
+    let (told, names) = watching(&bus);
+    thread::sleep(Duration::from_millis(700));
+    assert!(called.try_recv().is_err(), "nobody touches the reader");
+    sleep.front(true);
+    assert_eq!(told.recv_timeout(SOON), Ok(Finger::Awaited));
+    await_call(&called, "start");
+    sleep.front(false);
+    assert!(
+        bus.loses(&names.recv().unwrap()),
+        "it gives the reader back"
+    );
+    assert_eq!(told.recv_timeout(SOON), Ok(Finger::Off));
+    thread::sleep(Duration::from_millis(1500));
+    assert!(called.try_recv().is_err(), "and stays off it");
+    sleep.front(true);
+    assert_eq!(told.recv_timeout(SOON), Ok(Finger::Awaited));
 }
